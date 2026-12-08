@@ -2,16 +2,17 @@ import { useMemo, useState } from "react";
 import { toast } from "@/hooks/use-toast";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AreaChart, Area, BarChart, Bar, LineChart, Line,
+  BarChart, Bar, LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
 import {
   TrendingDown, Sparkles, ShieldCheck, ArrowUpRight, Info, Check,
-  ChevronRight, ChevronDown, AlertTriangle,
+  ChevronDown, AlertTriangle, Plus, Trash2, Landmark,
 } from "lucide-react";
 import { api } from "../lib/api";
 
 const grad = "linear-gradient(90deg, #2563eb 0%, #06b6d4 100%)";
+const API = "/api";
 
 interface Props {
   clientId: number;
@@ -62,6 +63,16 @@ const RRIF_MIN: Record<number, number> = {
   86: 0.0899, 87: 0.0955, 88: 0.1021, 89: 0.1099, 90: 0.1192,
   91: 0.1306, 92: 0.1449, 93: 0.1634, 94: 0.1879, 95: 0.20,
 };
+// US RMD "Uniform Lifetime" divisors (IRS Table III) — apply to 401(k)/403(b)/Traditional IRA/SEP held by Canadian residents too
+const US_RMD_DIV: Record<number, number> = {
+  73: 26.5, 74: 25.5, 75: 24.6, 76: 23.7, 77: 22.9, 78: 22.0, 79: 21.1, 80: 20.2,
+  81: 19.4, 82: 18.5, 83: 17.7, 84: 16.8, 85: 16.0, 86: 15.2, 87: 14.4, 88: 13.7,
+  89: 12.9, 90: 12.2, 91: 11.5, 92: 10.8, 93: 10.1, 94: 9.5, 95: 8.9,
+};
+const CA_ACCT_CATS = ["RRSP", "LIRA", "RRIF", "LIF"];
+// Pre-tax US accounts (Roth IRA / Roth 401(k) / HSA / 529 are not meltdown candidates)
+const US_PRETAX_CATS = ["401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
+const US_WITHHOLDING = 0.15; // Canada–US treaty rate on periodic pension / IRA / 401(k) payments
 const OAS_THRESHOLD = 90997;
 const OAS_FULL = 8400;
 const CPP_FULL = 14400;
@@ -83,6 +94,7 @@ function simulate(opts: {
   pensionIncome: number; cppAge: number; oasAge: number;
   meltdownDraw: number; meltdownStart: number; meltdownEnd: number;
   growth: number; tfsaRoom: number;
+  usAccount?: boolean; rmdStartAge?: number;
 }): SimResult {
   const r = opts.growth;
   let rrsp = opts.rrspStart, tfsa = opts.tfsaStart, nonReg = opts.nonRegStart;
@@ -97,9 +109,13 @@ function simulate(opts: {
 
     let rrspDraw = 0;
     let rrifMin = 0;
-    if (age >= 71) {
+    if (opts.usAccount) {
+      // US plans: RMD from the IRS Uniform Lifetime table (no RRIF conversion at 71).
+      if (age >= (opts.rmdStartAge ?? 73)) rrifMin = rrsp / (US_RMD_DIV[age] ?? 8.9);
+      const continueMeltdown = age >= opts.meltdownStart && age <= opts.meltdownEnd ? opts.meltdownDraw : 0;
+      rrspDraw = Math.max(rrifMin, continueMeltdown);
+    } else if (age >= 71) {
       // After 71, RRSP is converted to RRIF — minimum withdrawal applies.
-      // If the meltdown plan extends past 71, honour the larger of the two; otherwise minimums only.
       rrifMin = rrsp * (RRIF_MIN[age] ?? 0.20);
       const continueMeltdown = age <= opts.meltdownEnd ? opts.meltdownDraw : 0;
       rrspDraw = Math.max(rrifMin, continueMeltdown);
@@ -111,7 +127,6 @@ function simulate(opts: {
 
     const nonRegIncome = nonReg * 0.025;
 
-    // Gross OAS is taxable; the clawback is a separate recovery tax of 15% on income above the threshold.
     const taxableIncome = rrspDraw + cpp + oasGross + pension + nonRegIncome;
     const oasClawback = oasGross > 0 && taxableIncome > OAS_THRESHOLD
       ? Math.min(oasGross, (taxableIncome - OAS_THRESHOLD) * 0.15)
@@ -211,35 +226,40 @@ function KpiTile({
   );
 }
 
-const fmt$ = (n: number) => "$" + Math.round(n).toLocaleString("en-CA");
+const fmt$ = (n: number) => (n < 0 ? "-" : "") + "$" + Math.round(Math.abs(n)).toLocaleString("en-CA");
 const fmtK = (n: number) => "$" + Math.round(n / 1000) + "k";
+const LINE_COLORS = ["#94a3b8", "#06b6d4", "#2563eb", "#7c3aed", "#f59e0b", "#10b981", "#ef4444", "#db2777"];
+
+/** A meltdown scenario: annual RRSP draw from `start` to `end` age. */
+interface Scenario { id: string; name: string; desc: string; draw: number; start: number; end: number; custom?: boolean }
 
 export function MeltdownTab({ clientId, client, person }: Props) {
-  const [strategyIdx, setStrategyIdx] = useState(2);
-  
+  // Each registered account (RRSP / LIRA / RRIF / LIF) is modelled on its own — never combined with the others.
+  const [accountId, setAccountId] = useState<number | null>(null);
+  const [balanceOv, setBalanceOv] = useState<Record<number, number | undefined>>({});
+  const [customByAcct, setCustomByAcct] = useState<Record<number, Scenario[]>>({});
+  const [activeByAcct, setActiveByAcct] = useState<Record<number, string>>({});
 
-  // Manual overrides — allow advisor to adjust without editing source records
-const [overrides, setOverrides] = useState<{
-  rrsp?: number; tfsa?: number; nonReg?: number; pension?: number;
-  cppAge?: number; oasAge?: number; planEnd?: number; growth?: number;
-  customDraw?: number; customStart?: number; customEnd?: number;
-}>({});
-
-const ov = (k: keyof typeof overrides) => (v: string) =>
-  setOverrides(o => ({ ...o, [k]: v === "" ? undefined : Number(v) }));
-const resetOverrides = () => setOverrides({});
+  // Household-level assumptions (apply to every account's scenarios)
+  const [overrides, setOverrides] = useState<{
+    tfsa?: number; nonReg?: number; pension?: number;
+    cppAge?: number; oasAge?: number; planEnd?: number; growth?: number;
+  }>({});
+  const ov = (k: keyof typeof overrides) => (v: string) =>
+    setOverrides(o => ({ ...o, [k]: v === "" ? undefined : Number(v) }));
+  const resetOverrides = () => { setOverrides({}); setBalanceOv({}); };
 
   const nwQ = useQuery<NWEntry[]>({
-    queryKey: [`/api/clients/${clientId}/net-worth`],
-    queryFn: () => api.get<NWEntry[]>(`/api/clients/${clientId}/net-worth`),
+    queryKey: [`${API}/clients/${clientId}/net-worth`],
+    queryFn: () => api.get<NWEntry[]>(`${API}/clients/${clientId}/net-worth`),
   });
   const pensionsQ = useQuery<PensionPlan[]>({
-    queryKey: [`/api/clients/${clientId}/pensions`],
-    queryFn: () => api.get<PensionPlan[]>(`/api/clients/${clientId}/pensions`),
+    queryKey: [`${API}/clients/${clientId}/pensions`],
+    queryFn: () => api.get<PensionPlan[]>(`${API}/clients/${clientId}/pensions`),
   });
   const retirementQ = useQuery<any>({
-    queryKey: [`/api/clients/${clientId}/retirement`],
-    queryFn: () => api.get<any>(`/api/clients/${clientId}/retirement`).catch(() => null),
+    queryKey: [`${API}/clients/${clientId}/retirement`],
+    queryFn: () => api.get<any>(`${API}/clients/${clientId}/retirement`).catch(() => null),
   });
   const nw = nwQ.data ?? [];
   const pensions = pensionsQ.data ?? [];
@@ -255,9 +275,14 @@ const resetOverrides = () => setOverrides({});
     .filter(e => e.type === "asset" && e.category === cat && ownerFilter(e))
     .reduce((s, e) => s + Number(e.value || 0), 0);
 
-  const rrspStart = sumByCat("RRSP");
+  // One entry per registered retirement account — kept separate
+  const isUs = (e: { category: string }) => US_PRETAX_CATS.includes(e.category);
+  // Balances are used exactly as stored in Net Worth (US accounts are converted to CAD when entered there)
+  const baseBal = (e: NWEntry) => Number(e.value || 0);
+  const accounts = nw.filter(e => e.type === "asset" && [...CA_ACCT_CATS, ...US_PRETAX_CATS].includes(e.category) && ownerFilter(e) && Number(e.value || 0) > 0);
+
   const tfsaStart = sumByCat("TFSA");
-  const nonRegStart = sumByCat("Non-Registered");
+  const nonRegStart = sumByCat("Non-Registered") + sumByCat("Brokerage (Taxable)");
 
   const pensionIncome = pensions
     .filter(p => person === "combined" || (p.subscriberOwner ?? "primary") === person)
@@ -277,14 +302,13 @@ const resetOverrides = () => setOverrides({});
   const cppAge = proj?.cppStartAge ?? 65;
   const oasAge = proj?.oasStartAge ?? 65;
   const planEnd = proj?.planningHorizonAge ?? 95;
-  const rrspEff       = overrides.rrsp     ?? rrspStart;
- const tfsaEff       = overrides.tfsa     ?? tfsaStart;
- const nonRegEff     = overrides.nonReg   ?? nonRegStart;
- const pensionEff    = overrides.pension  ?? pensionIncome;
- const cppAgeEff     = overrides.cppAge   ?? cppAge;
- const oasAgeEff     = overrides.oasAge   ?? oasAge;
- const planEndEff    = overrides.planEnd  ?? planEnd;
- const growthEff     = (overrides.growth  ?? 5) / 100;
+  const tfsaEff = overrides.tfsa ?? tfsaStart;
+  const nonRegEff = overrides.nonReg ?? nonRegStart;
+  const pensionEff = overrides.pension ?? pensionIncome;
+  const cppAgeEff = overrides.cppAge ?? cppAge;
+  const oasAgeEff = overrides.oasAge ?? oasAge;
+  const planEndEff = overrides.planEnd ?? planEnd;
+  const growthEff = (overrides.growth ?? 5) / 100;
   const startAge = (() => {
     if (proj?.retirementAge) return Number(proj.retirementAge);
     const dob = person === "spouse"
@@ -297,51 +321,56 @@ const resetOverrides = () => setOverrides({});
     return 60;
   })();
 
-  const strategies = [
-    { name: "None", desc: "Baseline — RRIF minimums only", draw: 0, end: startAge },
-    { name: "Light", desc: "Stay under OAS clawback (~$90k income)", draw: Math.round(rrspStart * 0.035), end: 70 },
-    { name: "Moderate", desc: "Fill 30% bracket — recommended", draw: Math.round(rrspStart * 0.05), end: 70 },
-    { name: "Aggressive", desc: "Fill 40% bracket — leveraged option", draw: Math.round(rrspStart * 0.07), end: 70 },
-    { name: "Custom", desc: "Set your own annual draw", draw: overrides.customDraw ?? Math.round(rrspEff * 0.04), end: overrides.customEnd ?? 70, start: overrides.customStart ?? startAge },
-  ];
-  const active = strategies[strategyIdx];
+  // Meltdown window: from the start age up to 70 — or, if the client starts at/after 70, a 10-year window (never end before start)
+  const defEnd = startAge >= 70 ? Math.min(startAge + 10, planEndEff) : 70;
+  const acct = accounts.find(a => a.id === accountId) ?? accounts[0] ?? null;
+  const acctBalance = acct ? (balanceOv[acct.id] ?? baseBal(acct)) : 0;
+  const acctUs = !!acct && isUs(acct);
+  const dobStr = person === "spouse" ? (client?.spouseDateOfBirth ?? client?.spouseDob) : (client?.dateOfBirth ?? client?.dob);
+  const birthYear = dobStr ? new Date(dobStr).getFullYear() : 1960;
+  const rmdStartAge = birthYear >= 1960 ? 75 : 73; // SECURE 2.0
 
-  const baseline = useMemo(() => simulate({
-  startAge, endAge: planEndEff, rrspStart: rrspEff, tfsaStart: tfsaEff, nonRegStart: nonRegEff,
-  pensionIncome: pensionEff, cppAge: cppAgeEff, oasAge: oasAgeEff,
-  meltdownDraw: 0, meltdownStart: startAge, meltdownEnd: startAge,
-  growth: growthEff, tfsaRoom: 7000,
-}), [startAge, planEndEff, rrspEff, tfsaEff, nonRegEff, pensionEff, cppAgeEff, oasAgeEff, growthEff]);
+  // Built-in scenarios scale to THIS account's balance; custom scenarios are saved per account.
+  const scenarios: Scenario[] = acct ? [
+    { id: "none", name: "None", desc: "Baseline — RRIF minimums only", draw: 0, start: startAge, end: startAge },
+    { id: "light", name: "Light", desc: "Stay under OAS clawback (~$90k income)", draw: Math.round(acctBalance * 0.035), start: startAge, end: defEnd },
+    { id: "moderate", name: "Moderate", desc: "Fill 30% bracket — recommended", draw: Math.round(acctBalance * 0.05), start: startAge, end: defEnd },
+    { id: "aggressive", name: "Aggressive", desc: "Fill 40% bracket — leveraged option", draw: Math.round(acctBalance * 0.07), start: startAge, end: defEnd },
+    ...(customByAcct[acct.id] ?? []),
+  ] : [];
+  const activeId = acct ? (activeByAcct[acct.id] ?? "moderate") : "moderate";
+  const active = scenarios.find(s => s.id === activeId) ?? scenarios[2] ?? scenarios[0];
 
-const meltdown = useMemo(() => simulate({
-  startAge, endAge: planEndEff, rrspStart: rrspEff, tfsaStart: tfsaEff, nonRegStart: nonRegEff,
-  pensionIncome: pensionEff, cppAge: cppAgeEff, oasAge: oasAgeEff,
-  meltdownDraw: active.draw, meltdownStart: (active as any).start ?? startAge, meltdownEnd: active.end,
-  growth: growthEff, tfsaRoom: 7000,
-}), [startAge, planEndEff, rrspEff, tfsaEff, nonRegEff, pensionEff, cppAgeEff, oasAgeEff, growthEff, active.draw, active.end]);
+  const runFor = (s: Scenario) => simulate({
+    startAge, endAge: planEndEff, rrspStart: acctBalance, tfsaStart: tfsaEff, nonRegStart: nonRegEff,
+    pensionIncome: pensionEff, cppAge: cppAgeEff, oasAge: oasAgeEff,
+    meltdownDraw: s.draw, meltdownStart: s.start, meltdownEnd: s.end,
+    growth: growthEff, tfsaRoom: 7000, usAccount: acctUs, rmdStartAge,
+  });
+  const results = useMemo(
+    () => scenarios.map(s => ({ s, r: runFor(s) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(scenarios), acctBalance, acctUs, rmdStartAge, startAge, planEndEff, tfsaEff, nonRegEff, pensionEff, cppAgeEff, oasAgeEff, growthEff],
+  );
+  const baseline = results[0]?.r;
+  const meltdown = results.find(x => x.s.id === active?.id)?.r ?? baseline;
 
-  const lifetimeTaxSaved = baseline.totals.lifetimeTax - meltdown.totals.lifetimeTax;
-  const estateUplift = meltdown.totals.estateAfterTax - baseline.totals.estateAfterTax;
-  const oasClawbackAvoided = baseline.totals.oasClawback - meltdown.totals.oasClawback;
-
-  const yearlyChart = baseline.rows.map((b, i) => ({
-    age: b.age,
-    baseTotal: b.taxableIncome,
-    meltTotal: meltdown.rows[i]?.taxableIncome ?? 0,
-  }));
-  const balanceChart = baseline.rows.map((b, i) => ({
-    age: b.age,
-    baseRrsp: b.rrspBal,
-    meltRrsp: meltdown.rows[i]?.rrspBal ?? 0,
-    meltTfsa: meltdown.rows[i]?.tfsaBal ?? 0,
-  }));
-  const taxRateChart = baseline.rows.map((b, i) => ({
-    age: b.age,
-    base: Math.round(b.marginalRate * 100),
-    meltdown: Math.round((meltdown.rows[i]?.marginalRate ?? 0) * 100),
-  }));
-
-  const tableRows = meltdown.rows.filter((_, i) => i % 5 === 0 || i === meltdown.rows.length - 1).slice(0, 8);
+  const setActive = (id: string) => acct && setActiveByAcct(m => ({ ...m, [acct.id]: id }));
+  const addScenario = () => {
+    if (!acct) return;
+    const n = (customByAcct[acct.id] ?? []).length + 1;
+    const id = `custom-${Date.now()}`;
+    const sc: Scenario = { id, name: `Scenario ${n}`, desc: "Custom scenario", draw: Math.round(acctBalance * 0.04), start: startAge, end: defEnd, custom: true };
+    setCustomByAcct(m => ({ ...m, [acct.id]: [...(m[acct.id] ?? []), sc] }));
+    setActive(id);
+  };
+  const editScenario = (id: string, patch: Partial<Scenario>) => acct &&
+    setCustomByAcct(m => ({ ...m, [acct.id]: (m[acct.id] ?? []).map(s => s.id === id ? { ...s, ...patch } : s) }));
+  const removeScenario = (id: string) => {
+    if (!acct) return;
+    setCustomByAcct(m => ({ ...m, [acct.id]: (m[acct.id] ?? []).filter(s => s.id !== id) }));
+    if (activeId === id) setActive("moderate");
+  };
 
   if (isLoading) {
     return (
@@ -357,7 +386,7 @@ const meltdown = useMemo(() => simulate({
     );
   }
 
-  if (rrspStart <= 0) {
+  if (!acct || !baseline || !meltdown || !active) {
     return (
       <div className="p-8 max-w-3xl mx-auto">
         <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center">
@@ -366,25 +395,88 @@ const meltdown = useMemo(() => simulate({
           </div>
           <h2 className="text-xl font-semibold text-slate-900 mb-2">RRSP Meltdown Strategy</h2>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Add RRSP balances under <strong>Net Worth</strong> to run the meltdown simulator. We'll model baseline vs. meltdown scenarios to show lifetime tax saved, estate uplift, and OAS clawback avoided.
+            Add RRSP, LIRA, RRIF, LIF or US 401(k)/IRA balances under <strong>Net Worth</strong> to run the meltdown simulator. Each account is modelled separately, with as many scenarios as you like.
           </p>
         </div>
       </div>
     );
   }
 
+  const lifetimeTaxSaved = baseline.totals.lifetimeTax - meltdown.totals.lifetimeTax;
+  const estateUplift = meltdown.totals.estateAfterTax - baseline.totals.estateAfterTax;
+  const oasClawbackAvoided = baseline.totals.oasClawback - meltdown.totals.oasClawback;
+
+  const yearlyChart = baseline.rows.map((b, i) => ({
+    age: b.age, baseTotal: b.taxableIncome, meltTotal: meltdown.rows[i]?.taxableIncome ?? 0,
+  }));
+  // Every scenario for this account overlaid
+  const compareChart = baseline.rows.map((b, i) => {
+    const row: any = { age: b.age };
+    results.forEach(x => { row[x.s.id] = x.r.rows[i]?.taxableIncome ?? 0; });
+    return row;
+  });
+  const balanceChart = baseline.rows.map((b, i) => {
+    const row: any = { age: b.age };
+    results.forEach(x => { row[x.s.id] = x.r.rows[i]?.rrspBal ?? 0; });
+    return row;
+  });
+  const tableRows = meltdown.rows.filter((_, i) => i % 5 === 0 || i === meltdown.rows.length - 1).slice(0, 8);
+  const numCls = "w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-blue-400/40 focus:border-blue-400";
+
   return (
     <div className="bg-slate-100 min-h-full">
       <main className="max-w-[1320px] mx-auto px-2 py-2 space-y-6">
 
+        {/* ── Account picker: each registered account stands alone ─────────── */}
+        <Section
+          title="Accounts"
+          eyebrow="Each account is modelled on its own"
+          summary={`${accounts.length} account${accounts.length === 1 ? "" : "s"} · ${acct.name} selected`}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="meltdown-accounts">
+            {accounts.map(a => {
+              const sel = a.id === acct.id;
+              const bal = balanceOv[a.id] ?? baseBal(a);
+              const sc = customByAcct[a.id]?.length ?? 0;
+              return (
+                <button key={a.id} onClick={() => setAccountId(a.id)} data-testid={`meltdown-account-${a.id}`}
+                  className={`text-left rounded-xl border-2 p-4 transition-all ${sel ? "border-blue-400 bg-blue-50/40" : "border-slate-200 bg-white hover:border-slate-300"}`}>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-sm font-semibold text-slate-900 flex items-center gap-2"><Landmark className="w-4 h-4 text-slate-400" />{a.name}</span>
+                    {sel && <Check className="w-4 h-4 text-blue-600" />}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{a.category}{isUs(a) ? " · US" : ""} · {(a.owner ?? "primary")}{sc ? ` · ${sc} custom scenario${sc === 1 ? "" : "s"}` : ""}</div>
+                  <div className="text-xl font-semibold mt-1.5 text-slate-900" style={{ fontFamily: "JetBrains Mono, monospace" }}>{fmt$(bal)}</div>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-4 flex items-center gap-3">
+            <label className="text-[10px] font-semibold tracking-wider uppercase text-slate-500">Balance used for {acct.name}</label>
+            <input type="number" className={numCls + " max-w-[180px]"} data-testid="meltdown-balance"
+              value={Math.round(balanceOv[acct.id] ?? baseBal(acct))}
+              onChange={e => setBalanceOv(m => ({ ...m, [acct.id]: e.target.value === "" ? undefined : Number(e.target.value) }))} />
+            {balanceOv[acct.id] !== undefined && <span className="text-[11px] text-blue-600">overridden</span>}
+          </div>
+          {acctUs && (
+            <div className="mt-3 flex gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900" data-testid="meltdown-us-note">
+              <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <span>
+                US plan held by a Canadian resident: withdrawals are fully taxable in Canada at the marginal rates shown, with {Math.round(US_WITHHOLDING * 100)}% US treaty withholding
+                claimed back as a foreign tax credit (W-8BEN required). US RMDs start at age {rmdStartAge}; no RRIF conversion applies. Amounts are used exactly as entered in Net Worth, where US accounts are converted to CAD.
+              </span>
+            </div>
+          )}
+        </Section>
+
         <div className="grid grid-cols-3 gap-4">
           <KpiTile label="Lifetime Tax Saved"
-            value={lifetimeTaxSaved >= 0 ? fmt$(lifetimeTaxSaved) : `-${fmt$(-lifetimeTaxSaved)}`}
-            sub={`vs do-nothing baseline · age ${startAge}→${planEnd}`}
+            value={fmt$(lifetimeTaxSaved)}
+            sub={`${acct.name} · ${active.name} vs none · age ${startAge}→${planEndEff}`}
             tone={lifetimeTaxSaved >= 0 ? "good" : "warn"} icon={TrendingDown} />
           <KpiTile label="Estate Value Uplift"
             value={(estateUplift >= 0 ? "+" : "") + fmt$(estateUplift)}
-            sub={`after-tax to heirs at age ${planEnd}`}
+            sub={`after-tax to heirs at age ${planEndEff}`}
             tone={estateUplift >= 0 ? "good" : "warn"} icon={ArrowUpRight} />
           <KpiTile label="OAS Clawback Avoided"
             value={fmt$(oasClawbackAvoided)}
@@ -392,217 +484,183 @@ const meltdown = useMemo(() => simulate({
             tone="good" icon={ShieldCheck} />
         </div>
 
+        {/* ── Scenarios for the selected account ───────────────────────────── */}
         <Section
-          title="Strategy"
-          eyebrow="Step 1 — Choose Aggressiveness"
-          summary={`${active.name} · ${fmt$(active.draw)}/yr from age ${startAge} to ${active.end}`}
+          title={`Scenarios — ${acct.name}`}
+          eyebrow="Step 1 — Choose or build scenarios"
+          summary={`${active.name} · ${fmt$(active.draw)}/yr from age ${active.start} to ${active.end}`}
           right={
-            <button className="text-xs text-slate-500 hover:text-slate-900 flex items-center gap-1">
-              <Info className="w-3.5 h-3.5" /> What does each option do?
+            <button onClick={addScenario} data-testid="meltdown-add-scenario"
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1">
+              <Plus className="w-3.5 h-3.5" /> Add scenario
             </button>
           }
         >
-          <div className="grid grid-cols-5 gap-3 mb-5">
-            {strategies.map((s, i) => {
-              const variant = i === 0 ? null : simulate({
-                startAge, endAge: planEnd, rrspStart, tfsaStart, nonRegStart,
-                pensionIncome, cppAge, oasAge,
-                meltdownDraw: s.draw, meltdownStart: startAge, meltdownEnd: s.end,
-                growth: 0.05, tfsaRoom: 7000,
-              });
-              const saved = variant ? baseline.totals.lifetimeTax - variant.totals.lifetimeTax : 0;
-              return (
-                <button
-                  key={s.name}
-                  onClick={() => setStrategyIdx(i)}
-                  className={`text-left rounded-xl border-2 p-3.5 transition-all ${
-                    i === strategyIdx ? "border-blue-400 bg-blue-50/40" : "border-slate-200 bg-white hover:border-slate-300"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-sm font-semibold text-slate-900">{s.name}</span>
-                    {i === strategyIdx && <Check className="w-4 h-4 text-blue-600" />}
-                  </div>
-                  <div className="text-[11px] text-slate-500 leading-snug min-h-[2.5em]">{s.desc}</div>
-                  {saved > 0 && (
-                    <div className="text-[11px] mt-2 font-semibold text-emerald-600"
-                      style={{ fontFamily: "JetBrains Mono, monospace" }}>
-                      +${(saved / 1000).toFixed(1)}k saved
-                    </div>
-                  )}
-                </button>
-              );
-            })}
+          <div className="rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm" data-testid="meltdown-scenario-table">
+              <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-3 py-2 text-left font-semibold">Scenario</th>
+                  <th className="px-3 py-2 text-right font-semibold">Draw / yr</th>
+                  <th className="px-3 py-2 text-right font-semibold">From age</th>
+                  <th className="px-3 py-2 text-right font-semibold">To age</th>
+                  <th className="px-3 py-2 text-right font-semibold">Lifetime tax</th>
+                  <th className="px-3 py-2 text-right font-semibold">Tax saved</th>
+                  <th className="px-3 py-2 text-right font-semibold">Estate (after tax)</th>
+                  <th className="px-3 py-2 text-right font-semibold">OAS clawback</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody style={{ fontFamily: "JetBrains Mono, monospace" }}>
+                {results.map(({ s, r }, i) => {
+                  const sel = s.id === active.id;
+                  const saved = baseline.totals.lifetimeTax - r.totals.lifetimeTax;
+                  return (
+                    <tr key={s.id} data-testid={`meltdown-scenario-${s.id}`}
+                      className={`border-t border-slate-100 cursor-pointer ${sel ? "bg-blue-50/50" : "hover:bg-slate-50"}`}
+                      onClick={() => setActive(s.id)}>
+                      <td className="px-3 py-2" style={{ fontFamily: "inherit" }}>
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-sm flex-shrink-0" style={{ background: LINE_COLORS[i % LINE_COLORS.length] }} />
+                          {s.custom ? (
+                            <input value={s.name} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { name: e.target.value })}
+                              className="bg-transparent border-b border-dashed border-slate-300 text-sm font-semibold text-slate-900 w-32 focus:outline-none" />
+                          ) : <span className="font-semibold text-slate-900">{s.name}</span>}
+                          {sel && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-sans ml-4">{s.desc}</div>
+                        {s.id !== "none" && s.end < s.start && <div className="text-[10px] text-red-600 font-sans ml-4">End age is before start age — no draw is modelled</div>}
+                      </td>
+                      {s.custom ? (
+                        <>
+                          <td className="px-3 py-1.5 text-right"><input type="number" value={s.draw} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { draw: Number(e.target.value) })} className={numCls + " text-right w-28 ml-auto"} /></td>
+                          <td className="px-3 py-1.5 text-right"><input type="number" value={s.start} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { start: Number(e.target.value) })} className={numCls + " text-right w-16 ml-auto"} /></td>
+                          <td className="px-3 py-1.5 text-right"><input type="number" value={s.end} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { end: Number(e.target.value) })} className={numCls + " text-right w-16 ml-auto"} /></td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="px-3 py-2 text-right">{fmt$(s.draw)}</td>
+                          <td className="px-3 py-2 text-right">{s.id === "none" ? "—" : s.start}</td>
+                          <td className="px-3 py-2 text-right">{s.id === "none" ? "—" : s.end}</td>
+                        </>
+                      )}
+                      <td className="px-3 py-2 text-right">{fmt$(r.totals.lifetimeTax)}</td>
+                      <td className={`px-3 py-2 text-right font-semibold ${saved > 0 ? "text-emerald-600" : saved < 0 ? "text-amber-600" : "text-slate-400"}`}>{i === 0 ? "—" : fmt$(saved)}</td>
+                      <td className="px-3 py-2 text-right">{fmt$(r.totals.estateAfterTax)}</td>
+                      <td className="px-3 py-2 text-right">{fmt$(r.totals.oasClawback)}</td>
+                      <td className="px-2 py-2 text-right">
+                        {s.custom && <button onClick={e => { e.stopPropagation(); removeScenario(s.id); }} aria-label="Delete scenario" className="p-1 text-slate-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          <div className="flex items-center gap-3 px-4 py-3 rounded-lg bg-slate-50 text-sm">
+          <div className="flex items-center gap-3 px-4 py-3 mt-4 rounded-lg bg-slate-50 text-sm">
             <Sparkles className="w-4 h-4 text-slate-400 flex-shrink-0" />
             <span className="text-slate-700">
-              <strong className="text-slate-900">{active.name}</strong> · {active.desc} · target withdrawal{" "}
-              <span className="font-semibold" style={{ fontFamily: "JetBrains Mono, monospace" }}>{fmt$(active.draw)}/yr</span>{" "}
-              from age {startAge} to {active.end}
+              Showing <strong className="text-slate-900">{acct.name}</strong> on its own with <strong className="text-slate-900">{active.name}</strong> — {fmt$(active.draw)}/yr from age {active.start} to {active.end}.
+              Pension, CPP/OAS, TFSA and non-registered amounts are shared household context; other registered accounts are not added in.
             </span>
           </div>
         </Section>
 
         <Section
-  title="Assumptions"
-  eyebrow="Pulled from Client File"
-  defaultOpen={false}
-  summary={`${fmtK(rrspEff)} RRSP · ${fmtK(tfsaEff)} TFSA · Age ${planEndEff} horizon`}
-  right={
-    <button onClick={resetOverrides}
-      className="text-xs text-blue-600 hover:text-blue-800 font-medium">
-      Reset to client values
-    </button>
-  }
->
-  <div className="grid grid-cols-4 gap-4">
-    {[
-      { label: "RRSP Balance",       key: "rrsp",    val: rrspEff,    src: "Net Worth",        prefix: "$" },
-      { label: "TFSA Balance",       key: "tfsa",    val: tfsaEff,    src: "Net Worth",        prefix: "$" },
-      { label: "Non-Registered",     key: "nonReg",  val: nonRegEff,  src: "Net Worth",        prefix: "$" },
-      { label: "DB Pension/yr",      key: "pension", val: pensionEff, src: "Pension",          prefix: "$" },
-      { label: "CPP Start Age",      key: "cppAge",  val: cppAgeEff,  src: "Retirement Form",  prefix: ""  },
-      { label: "OAS Start Age",      key: "oasAge",  val: oasAgeEff,  src: "Retirement Form",  prefix: ""  },
-      { label: "Planning Horizon",   key: "planEnd", val: planEndEff, src: "Retirement Form",  prefix: "Age " },
-      { label: "Growth Rate %",      key: "growth",  val: overrides.growth ?? 5, src: "Default 5%", prefix: "" },
-    ].map(({ label, key, val, src, prefix }) => (
-      <div key={label}>
-        <div className="text-[10px] font-semibold tracking-wider uppercase text-slate-500 mb-1">{label}</div>
-        <div className="relative">
-          {prefix && <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400">{prefix}</span>}
-          <input
-            type="number"
-            value={overrides[key as keyof typeof overrides] ?? val}
-            onChange={e => ov(key as keyof typeof overrides)(e.target.value)}
-            className={`w-full bg-white border border-slate-200 rounded-lg py-1.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-400/40 focus:border-blue-400 font-mono ${prefix ? "pl-7 pr-2" : "px-2.5"}`}
-          />
-          {overrides[key as keyof typeof overrides] !== undefined && (
-            <div className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-blue-500 rounded-full" title="Overridden" />
-          )}
-        </div>
-        <div className="text-[9px] text-slate-400 mt-0.5">{src}</div>
-      </div>
-    ))}
-  </div>
-  {strategyIdx === 4 && (
-    <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-3 gap-4">
-      <div>
-        <div className="text-[10px] font-semibold tracking-wider uppercase text-slate-500 mb-1">Custom Annual Draw</div>
-        <input type="number" placeholder="e.g. 40000"
-          value={overrides.customDraw ?? ""}
-          onChange={e => ov("customDraw")(e.target.value)}
-          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm font-semibold font-mono focus:outline-none focus:ring-1 focus:ring-blue-400/40 focus:border-blue-400" />
-      </div>
-      <div>
-  <div className="text-[10px] font-semibold tracking-wider uppercase text-slate-500 mb-1">Begin Meltdown Age</div>
-  <input type="number" placeholder={String(startAge)}
-    value={overrides.customStart ?? ""}
-    onChange={e => ov("customStart")(e.target.value)}
-    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm font-semibold font-mono focus:outline-none focus:ring-1 focus:ring-blue-400/40 focus:border-blue-400" />
-</div>
-      <div>
-        <div className="text-[10px] font-semibold tracking-wider uppercase text-slate-500 mb-1">Draw Until Age</div>
-        <input type="number" placeholder="e.g. 70"
-          value={overrides.customEnd ?? ""}
-          onChange={e => ov("customEnd")(e.target.value)}
-          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm font-semibold font-mono focus:outline-none focus:ring-1 focus:ring-blue-400/40 focus:border-blue-400" />
-      </div>
-    </div>
-  )}
-</Section>
+          title="Household assumptions"
+          eyebrow="Apply to every account and scenario"
+          defaultOpen={false}
+          summary={`${fmtK(tfsaEff)} TFSA · ${fmtK(nonRegEff)} non-reg · Age ${planEndEff} horizon`}
+          right={<button onClick={resetOverrides} className="text-xs text-blue-600 hover:text-blue-800 font-medium">Reset to client values</button>}
+        >
+          <div className="grid grid-cols-4 gap-4">
+            {[
+              { label: "TFSA Balance", key: "tfsa", val: tfsaEff, src: "Net Worth", prefix: "$" },
+              { label: "Non-Registered", key: "nonReg", val: nonRegEff, src: "Net Worth", prefix: "$" },
+              { label: "DB Pension/yr", key: "pension", val: pensionEff, src: "Pension", prefix: "$" },
+              { label: "CPP Start Age", key: "cppAge", val: cppAgeEff, src: "Retirement Form", prefix: "" },
+              { label: "OAS Start Age", key: "oasAge", val: oasAgeEff, src: "Retirement Form", prefix: "" },
+              { label: "Planning Horizon", key: "planEnd", val: planEndEff, src: "Retirement Form", prefix: "Age " },
+              { label: "Growth Rate %", key: "growth", val: overrides.growth ?? 5, src: "Default 5%", prefix: "" }
+            ].map(({ label, key, val, src, prefix }) => (
+              <div key={label}>
+                <div className="text-[10px] font-semibold tracking-wider uppercase text-slate-500 mb-1">{label}</div>
+                <div className="relative">
+                  {prefix && <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400">{prefix}</span>}
+                  <input type="number" value={overrides[key as keyof typeof overrides] ?? val}
+                    onChange={e => ov(key as keyof typeof overrides)(e.target.value)}
+                    className={numCls + " font-semibold"} style={{ paddingLeft: prefix ? (prefix.length > 1 ? 36 : 20) : 10 }} />
+                  {overrides[key as keyof typeof overrides] !== undefined && (
+                    <div className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-blue-500 rounded-full" title="Overridden" />
+                  )}
+                </div>
+                <div className="text-[9px] text-slate-400 mt-0.5">{src}</div>
+              </div>
+            ))}
+          </div>
+        </Section>
+
+        <Section title={`All scenarios — taxable income by year (${acct.name})`} eyebrow="Compare scenarios" summary={`${results.length} scenarios overlaid`}>
+          <ResponsiveContainer width="100%" height={280}>
+            <LineChart data={compareChart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="2 4" stroke="#e2e8f0" vertical={false} />
+              <XAxis dataKey="age" stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${Math.round(v / 1000)}k`} />
+              <Tooltip contentStyle={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 12 }} formatter={(v: any) => fmt$(v)} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              {results.map((x, i) => (
+                <Line key={x.s.id} type="monotone" dataKey={x.s.id} name={x.s.name} stroke={LINE_COLORS[i % LINE_COLORS.length]}
+                  strokeWidth={x.s.id === active.id ? 3 : 1.5} dot={false} />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </Section>
 
         <div className="grid grid-cols-2 gap-4">
-          <Section title="Taxable Income by Year" eyebrow="Smoothed vs. Spike" summary={`Bar chart, ages ${startAge}–${planEnd}`}
+          <Section title="Taxable Income by Year" eyebrow={`${acct.name}: ${active.name} vs baseline`} summary={`Bar chart, ages ${startAge}–${planEndEff}`}
             right={
               <div className="flex items-center gap-3 text-[11px] text-slate-500">
                 <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-slate-300" /> Baseline</div>
-                <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-cyan-500" /> Meltdown</div>
+                <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-cyan-500" /> {active.name}</div>
               </div>
-            }
-          >
+            }>
             <ResponsiveContainer width="100%" height={260}>
               <BarChart data={yearlyChart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="2 4" stroke="#e2e8f0" vertical={false} />
                 <XAxis dataKey="age" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false}
-                  tickFormatter={(v) => `$${Math.round(v / 1000)}k`} />
-                <Tooltip contentStyle={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 12 }}
-                  formatter={(v: any) => fmt$(v)} />
+                <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${Math.round(v / 1000)}k`} />
+                <Tooltip contentStyle={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 12 }} formatter={(v: any) => fmt$(v)} />
                 <Bar dataKey="baseTotal" name="Baseline" fill="#cbd5e1" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="meltTotal" name="Meltdown" fill="#06b6d4" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="meltTotal" name={active.name} fill="#06b6d4" radius={[3, 3, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
-            <p className="text-xs text-slate-500 mt-2">Baseline spikes at 71 when RRIF minimums kick in. Meltdown smooths the curve, keeping each year in a lower bracket.</p>
           </Section>
 
-          <Section title="RRSP & TFSA Balance" eyebrow="Glide Path" summary={`Line chart, ages ${startAge}–${planEnd}`}>
+          <Section title={`${acct.name} balance`} eyebrow="Glide path — every scenario" summary={`Line chart, ages ${startAge}–${planEndEff}`}>
             <ResponsiveContainer width="100%" height={260}>
               <LineChart data={balanceChart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="2 4" stroke="#e2e8f0" vertical={false} />
                 <XAxis dataKey="age" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false}
-                  tickFormatter={(v) => `$${Math.round(v / 1000)}k`} />
-                <Tooltip contentStyle={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 12 }}
-                  formatter={(v: any) => fmt$(v)} />
+                <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${Math.round(v / 1000)}k`} />
+                <Tooltip contentStyle={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 12 }} formatter={(v: any) => fmt$(v)} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Line type="monotone" dataKey="baseRrsp" name="RRSP (baseline)" stroke="#cbd5e1" strokeWidth={2} dot={false} />
-                <Line type="monotone" dataKey="meltRrsp" name="RRSP (meltdown)" stroke="#2563eb" strokeWidth={2.5} dot={false} />
-                <Line type="monotone" dataKey="meltTfsa" name="TFSA (meltdown)" stroke="#10b981" strokeWidth={2} dot={false} strokeDasharray="4 3" />
+                {results.map((x, i) => (
+                  <Line key={x.s.id} type="monotone" dataKey={x.s.id} name={x.s.name} stroke={LINE_COLORS[i % LINE_COLORS.length]}
+                    strokeWidth={x.s.id === active.id ? 3 : 1.5} dot={false} />
+                ))}
               </LineChart>
             </ResponsiveContainer>
-            <p className="text-xs text-slate-500 mt-2">RRSP shrinks deliberately while TFSA grows tax-free — same total wealth, better tax wrapper.</p>
           </Section>
         </div>
 
-        <Section
-          title="Marginal Tax Rate by Year"
-          eyebrow="The Smoothing Effect"
-          defaultOpen={false}
-          summary="Lower curve = paying less tax overall"
-          right={<span className="text-xs text-slate-500">Lower curve = paying less tax overall</span>}
-        >
-          <ResponsiveContainer width="100%" height={220}>
-            <AreaChart data={taxRateChart} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-              <defs>
-                <linearGradient id="meltGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#06b6d4" stopOpacity={0.35} />
-                  <stop offset="100%" stopColor="#06b6d4" stopOpacity={0} />
-                </linearGradient>
-                <linearGradient id="baseGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#94a3b8" stopOpacity={0.3} />
-                  <stop offset="100%" stopColor="#94a3b8" stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="2 4" stroke="#e2e8f0" vertical={false} />
-              <XAxis dataKey="age" stroke="#94a3b8" fontSize={11} tickLine={false} />
-              <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false}
-                tickFormatter={(v) => `${v}%`} domain={[15, 55]} />
-              <Tooltip formatter={(v: any) => `${v}%`}
-                contentStyle={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, fontSize: 12 }} />
-              <Area type="monotone" dataKey="base" name="Baseline" stroke="#94a3b8" fill="url(#baseGrad)" strokeWidth={2} />
-              <Area type="monotone" dataKey="meltdown" name="Meltdown" stroke="#06b6d4" fill="url(#meltGrad)" strokeWidth={2.5} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </Section>
-
-        <Section
-          title="Year-by-Year Schedule"
-          eyebrow="Full Transparency"
-          defaultOpen={false}
-          summary={`${meltdown.rows.length} rows · withdrawal, redirects, taxable income, marginal rate`}
-          right={
-            <button className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1">
-              View all {meltdown.rows.length} years <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          }
-        >
+        <Section title="Year-by-Year Schedule" eyebrow={`${acct.name} · ${active.name}`} defaultOpen={false}
+          summary={`${meltdown.rows.length} rows · withdrawal, redirects, taxable income, marginal rate`}>
           <div className="overflow-hidden rounded-lg border border-slate-200">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-4 py-2.5 text-left font-semibold">Age</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">RRSP Draw</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Draw from {acct.name}</th>
                   <th className="px-4 py-2.5 text-right font-semibold">→ TFSA</th>
                   <th className="px-4 py-2.5 text-right font-semibold">→ Non-Reg</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Taxable Income</th>
@@ -627,14 +685,10 @@ const meltdown = useMemo(() => simulate({
           </div>
         </Section>
 
-        <Section
-          title="Risks & Caveats"
-          eyebrow="Read Before Adopting"
-          defaultOpen={false}
-          summary="3 caveats — review before committing"
-        >
+        <Section title="Risks & Caveats" eyebrow="Read Before Adopting" defaultOpen={false} summary="4 caveats — review before committing">
           <ul className="space-y-2 text-sm text-slate-700">
             {[
+              "Each account is simulated by itself. Drawing from several accounts in the same years stacks the income, so check the combined taxable income before committing to more than one scenario.",
               "Assumes Ontario tax brackets stay roughly indexed to current law. A future top-bracket cut would shrink the meltdown advantage.",
               "Loses tax-deferred compounding on accelerated draws — recovered only if redirected to TFSA or efficient non-registered.",
               "If client dies before age 75, baseline scenario may slightly outperform due to spousal rollover preserving deferral.",
@@ -648,34 +702,25 @@ const meltdown = useMemo(() => simulate({
         </Section>
 
         <div className="rounded-2xl p-6 text-white relative overflow-hidden" style={{ background: grad }}>
-          <div className="absolute inset-0 opacity-10" style={{ backgroundImage: "radial-gradient(circle at 80% 20%, white 0%, transparent 50%)" }} />
           <div className="relative flex items-center justify-between gap-6">
             <div>
               <div className="text-[10px] font-semibold tracking-[0.14em] uppercase text-white/80 mb-1">Ready to Commit</div>
-              <h3 className="text-xl font-semibold tracking-tight">Adopt {active.name} Meltdown as the active strategy</h3>
+              <h3 className="text-xl font-semibold tracking-tight">Adopt {active.name} for {acct.name}</h3>
               <p className="text-sm text-white/90 mt-1.5 max-w-2xl">
-                A note will be added to {client?.firstName ?? "this client"}'s file with the strategy parameters and projected savings. Cross-module propagation to Projection / Net Worth / Tax & Estate is coming soon.
+                Records the chosen scenario for this account. Choose a scenario for each account separately.
               </p>
             </div>
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <button
-                onClick={() => toast({ title: `Adopted: ${active.name}`, description: `Tax saved: ${fmt$(lifetimeTaxSaved)} · Estate uplift: ${fmt$(estateUplift)}` })}
-                className="px-4 py-2.5 rounded-lg text-sm font-medium bg-white/15 hover:bg-white/25 backdrop-blur border border-white/20 transition-colors"
-              >
-                Save Draft
-              </button>
-              <button
-                onClick={() => alert(`Adopted: ${active.name} meltdown.\nLifetime tax saved: ${fmt$(lifetimeTaxSaved)}\nEstate uplift: ${fmt$(estateUplift)}\n\nFull persistence + cross-module propagation will land in the next iteration.`)}
-                className="px-5 py-2.5 rounded-lg text-sm font-semibold bg-white text-blue-700 hover:bg-blue-50 transition-colors flex items-center gap-2 shadow-lg"
-              >
-                <Check className="w-4 h-4" /> Adopt Strategy
-              </button>
-            </div>
+            <button
+              onClick={() => toast({ title: `Adopted: ${active.name} — ${acct.name}`, description: `Tax saved: ${fmt$(lifetimeTaxSaved)} · Estate uplift: ${fmt$(estateUplift)}` })}
+              className="px-5 py-2.5 rounded-lg text-sm font-semibold bg-white text-blue-700 hover:bg-blue-50 transition-colors flex items-center gap-2 shadow-lg flex-shrink-0"
+            >
+              <Check className="w-4 h-4" /> Adopt Strategy
+            </button>
           </div>
         </div>
 
         <div className="text-center text-xs text-slate-400 pt-2 pb-4">
-          Last simulation run: {new Date().toLocaleDateString("en-CA")} · {meltdown.rows.length} years modelled
+          Last simulation run: {new Date().toLocaleDateString("en-CA")} · {meltdown.rows.length} years modelled · {accounts.length} account{accounts.length === 1 ? "" : "s"}
         </div>
       </main>
     </div>

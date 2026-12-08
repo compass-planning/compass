@@ -22,7 +22,7 @@ export type ClientScope = { all: true } | { all: false; advisorIds: Set<number>;
 const ALL_ROLES = new Set(["general_manager", "office_admin"]);
 const NO_FINANCIAL_ROLES = new Set(["office_admin", "advisor_admin"]);
 
-export const canDeleteClients = (role: string | null | undefined) => role === "general_manager";
+export const canDeleteClients = (role: string | null | undefined) => role === "general_manager" || role === "sales_manager";
 export const canViewFinancial = (role: string | null | undefined) => !!role && !NO_FINANCIAL_ROLES.has(role);
 
 async function assignedUnder(adminId: number): Promise<number[]> {
@@ -74,15 +74,15 @@ export async function canAccessClient(member: StaffRow | null | undefined, clien
   return clientInScope(await getClientScope(member), client);
 }
 
-export async function getVisibleClients(member: StaffRow): Promise<ClientRow[]> {
+export async function getVisibleClients(member: StaffRow, type: "personal" | "corporate" = "personal"): Promise<ClientRow[]> {
   if (!member.companyId) return [];
   const scope = await getClientScope(member);
-  if (scope.all) return db.select().from(clients).where(eq(clients.companyId, member.companyId));
+  if (scope.all) return db.select().from(clients).where(and(eq(clients.companyId, member.companyId), eq(clients.clientType, type)));
   const mine = scope.advisorIds.size ? inArray(clients.advisorId, [...scope.advisorIds]) : undefined;
   const retained = scope.retainedBy != null ? eq(clients.retainedByStaffId, scope.retainedBy) : undefined;
   const visible = mine && retained ? or(mine, retained) : (mine ?? retained);
   if (!visible) return [];
-  return db.select().from(clients).where(and(eq(clients.companyId, member.companyId), visible));
+  return db.select().from(clients).where(and(eq(clients.companyId, member.companyId), eq(clients.clientType, type), visible));
 }
 
 /** Active staff in the caller's company that the caller may assign a client / deal to. */

@@ -8,7 +8,7 @@
  * - No modals. Inline expansion. Sticky intelligence rail.
  */
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, createContext, useContext } from "react";
 import {
   Shield,
   AlertTriangle,
@@ -219,6 +219,42 @@ function AorCheckbox({ checked, onChange, testId }: { checked: boolean; onChange
   );
 }
 
+// ── Who can be insured: primary, spouse and children recorded on the household ────────────────────────────────────
+// Stored values stay compatible with older data: "primary", "spouse", or the child's name.
+export interface InsuredChoice { value: string; label: string; name: string }
+const InsuredCtx = createContext<InsuredChoice[]>([]);
+
+function buildInsuredChoices(client: any, extraChildren: string[] = []): InsuredChoice[] {
+  const full = (a?: string | null, b?: string | null) => [a, b].filter(Boolean).join(" ").trim();
+  const pName = full(client?.firstName, client?.lastName) || "Primary";
+  const out: InsuredChoice[] = [{ value: "primary", name: pName, label: `${pName} (Primary)` }];
+  const sName = full(client?.spouseFirstName, client?.spouseLastName);
+  if (sName) out.push({ value: "spouse", name: sName, label: `${sName} (Spouse)` });
+  const seen = new Set<string>();
+  const deps: any[] = Array.isArray(client?.dependants) ? client.dependants : [];
+  for (const d of deps) {
+    const n = String(d?.name ?? "").trim();
+    if (!n || seen.has(n.toLowerCase())) continue;
+    seen.add(n.toLowerCase());
+    out.push({ value: n, name: n, label: `${n} (${d?.relationship || "Child"})` });
+  }
+  for (const n0 of extraChildren) {
+    const n = String(n0 ?? "").trim();
+    if (!n || seen.has(n.toLowerCase())) continue;
+    seen.add(n.toLowerCase());
+    out.push({ value: n, name: n, label: `${n} (Child)` });
+  }
+  return out;
+}
+
+/** Options for an insured dropdown; a value saved before this dropdown existed is kept so editing never blanks it. */
+function insuredOptions(choices: InsuredChoice[], current: string) {
+  const list = [...choices];
+  if (current && !list.some((c) => c.value === current)) list.push({ value: current, name: current, label: current });
+  return { options: list.map((c) => c.value), labels: list.map((c) => c.label) };
+}
+const insuredDisplay = (choices: InsuredChoice[], v: string) => choices.find((c) => c.value === v)?.name ?? v;
+
 function EditField({
   label,
   value,
@@ -276,6 +312,7 @@ function PolicyRow({
   onDelete: (id: number) => Promise<void>;
   defaultExpanded?: boolean;
 }) {
+  const insuredChoices = useContext(InsuredCtx);
   const { locale } = useLocale();
   const t = translations[locale as "en" | "fr"] ?? translations.en;
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -337,7 +374,7 @@ function PolicyRow({
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-900 truncate">{policy.type}</div>
             <div className="text-[10px] text-slate-400 truncate">
-              {policy.insured}
+              {insuredDisplay(insuredChoices, policy.insured)}
               {policy.agentOfRecord && (
                 <span data-testid="badge-aor" className="ml-1.5 text-[9px] font-bold uppercase text-violet-700 bg-violet-50 px-1 py-0.5 rounded">AOR</span>
               )}
@@ -428,6 +465,8 @@ function PolicyRow({
                   label={t.insurance.insured}
                   value={form.insured}
                   onChange={u("insured")}
+                  options={insuredOptions(insuredChoices, form.insured).options}
+                  optionLabels={insuredOptions(insuredChoices, form.insured).labels}
                 />
                 <EditField
                   label={t.insurance.carrier}
@@ -566,11 +605,12 @@ function AddPolicyForm({
   onCancel: () => void;
   t?: T;
 }) {
+  const insuredChoices = useContext(InsuredCtx);
   const { t: ctxT } = useLanguage();
   const t = (tProp ?? ctxT) as T;
   const [form, setForm] = useState({
     type: t.insurance.termLife,
-    insured: "",
+    insured: insuredChoices[0]?.value ?? "primary",
     carrier: "",
     policyNumber: "",
     coverageAmount: "",
@@ -623,6 +663,8 @@ function AddPolicyForm({
             label={t.insurance.insuredPerson}
             value={form.insured}
             onChange={u("insured")}
+            options={insuredOptions(insuredChoices, form.insured).options}
+            optionLabels={insuredOptions(insuredChoices, form.insured).labels}
           />
           <EditField label={t.insurance.carrier} value={form.carrier} onChange={u("carrier")} />
           <EditField
@@ -825,7 +867,22 @@ function GroupedPolicies({
   );
 }
 
-export function PoliciesTab({ clientId, client, t: tProp }: Props) {
+export function PoliciesTab(props: Props) {
+  const { clientId, client } = props;
+  const [childNames, setChildNames] = useState<string[]>([]);
+  useEffect(() => {
+    // Children recorded separately from the household profile (CRM); harmless where the endpoint does not exist.
+    api.get<any[]>(`/api/crm/clients/${clientId}/children`).then((r) => setChildNames(Array.isArray(r) ? r.map((c) => c?.name).filter(Boolean) : [])).catch(() => setChildNames([]));
+  }, [clientId]);
+  const choices = buildInsuredChoices(client, childNames);
+  return (
+    <InsuredCtx.Provider value={choices}>
+      <PoliciesTabInner {...props} />
+    </InsuredCtx.Provider>
+  );
+}
+
+function PoliciesTabInner({ clientId, client, t: tProp }: Props) {
   const { t: ctxT } = useLanguage();
   const t = (tProp ?? ctxT) as T;
   const [policies, setPolicies] = useState<Policy[]>([]);

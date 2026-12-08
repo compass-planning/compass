@@ -15,15 +15,18 @@ import { enforcePasswordChanged, denyHostUsers, getStaffFromSession } from "./ro
 import { registerMfaRoutes } from "./auth/mfa-routes";
 import { staffRouter }         from "./routes/staff";
 import { clientsRouter }       from "./routes/clients";
+import { corporateRouter }     from "./routes/corporate";
 import { meetingsRouter }      from "./routes/meetings";
 import { carriersRouter }      from "./routes/carriers";
 import { plansRouter }         from "./routes/plans";
 import { financialRouter }      from "./routes/financial";
+import { planningRouter }       from "./planning/crmReportRoutes";
 import { searchRouter }         from "./routes/search";
 import aiVoiceRouter             from "./routes/ai-voice";
 import { reportsRouter }       from "./routes/reports";
 import { simulateRouter }      from "./routes/simulate";
 import { taxFpRouter }         from "./routes/tax";
+import { fxRouter }          from "./routes/fx";
 import { goalsRouter }         from "./routes/goals";
 import { pensionRouter }       from "./routes/pension";
 import { lettersRouter }       from "./routes/letters";
@@ -69,6 +72,7 @@ export async function registerRoutes(
 
   app.use(staffRouter);
   app.use(clientsRouter);
+  app.use("/api/corporate",      isAuthenticated, denyHostUsers, corporateRouter);
   app.use(carriersRouter);
   app.use("/api/leads",          pipelineRouter);
   app.use(companyRouter);
@@ -90,9 +94,11 @@ export async function registerRoutes(
 
   // ── Financial Planning Suite routes ──────────────────────────────────
   app.use("/api", isAuthenticated, denyHostUsers, financialRouter);
+  app.use("/api/planning", isAuthenticated, denyHostUsers, planningRouter);
   app.use("/api/reports", isAuthenticated, denyHostUsers, reportsRouter);
   app.use("/api", isAuthenticated, denyHostUsers, simulateRouter);
-  app.use("/api", isAuthenticated, denyHostUsers, taxFpRouter);
+  app.use("/api/tax", isAuthenticated, denyHostUsers, taxFpRouter);
+  app.use("/api/fx", isAuthenticated, denyHostUsers, fxRouter);
   app.use("/api", isAuthenticated, denyHostUsers, goalsRouter);
   app.use("/api", isAuthenticated, denyHostUsers, pensionRouter);
   app.use("/api", isAuthenticated, denyHostUsers, lettersRouter);

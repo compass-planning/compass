@@ -12,10 +12,14 @@ import fs              from "fs";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import { pool, poolCA, poolUS, jurisdictionStore } from "./db/index.js";
+import { startAiAutoScheduler } from "./aiAuto.js";
 import { authRouter }       from "./routes/auth.js";
 import { subscriptionsRouter } from "./routes/subscriptions.js";
 import { adminRouter }         from "./routes/admin.js";
 import { clientsRouter }    from "./routes/clients.js";
+import { corporateRouter }  from "./routes/corporate.js";
+import { incomeRouter }     from "./routes/income.js";
+import { fxRouter }         from "./routes/fx.js";
 import { financialRouter }  from "./routes/financial.js";
 import { simulateRouter }   from "./routes/simulate.js";
 import { simulationRouter } from "./routes/simulation.js";
@@ -30,6 +34,8 @@ import { auditRouter }        from "./routes/audit.js";
 import { privacyRouter }      from "./routes/privacy.js";
 import { healthAlertsRouter } from "./routes/health-alerts.js";
 import { httpLogger, logger } from "./logger.js";
+import supportRouter from "./routes/support.js";
+import { startMonitor } from "./lib/monitor.js";
 import { safeMsg, AppError } from "./lib/errorUtils.js";
 import { planningRouter }   from "./planning/routes.js";
 
@@ -40,14 +46,66 @@ const PORT      = parseInt(process.env.PORT ?? "8080", 10);
 async function runMigrations() {
   const migrations = [
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS tfsa_contributions_made decimal(15,2)`,
+    `ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_type text DEFAULT 'individual'`,
+    `ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_group text`,
+    `ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_owner text DEFAULT 'primary'`,
+    `ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS contribution_start_age integer`,
+    `ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS no_longer_contributing boolean DEFAULT false`,
+    `ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS avg_annual_return decimal(5,2)`,
+    `ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS annual_contribution decimal(15,2)`,
+    `ALTER TABLE pension_plans ALTER COLUMN accrual_rate TYPE numeric(9,4)`,
+    `ALTER TABLE pension_plans ALTER COLUMN employer_match_pct TYPE numeric(9,4)`,
+    `ALTER TABLE pension_plans ALTER COLUMN indexing_rate TYPE numeric(9,4)`,
+    `ALTER TABLE pension_plans ALTER COLUMN survivor_benefit_pct TYPE numeric(9,4)`,
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS person TEXT DEFAULT 'primary'`,
+    `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS account_ids jsonb`,
+    `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS rrif_balance numeric(15,2)`,
+    `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS us_pretax_balance numeric(15,2)`,
     `ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS run_id TEXT`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS spouse_pension_type TEXT`,
+    `ALTER TABLE clients ADD COLUMN IF NOT EXISTS client_type TEXT NOT NULL DEFAULT 'personal'`,
+    `CREATE TABLE IF NOT EXISTS income_sources (
+      id serial PRIMARY KEY, client_id integer NOT NULL, owner text NOT NULL DEFAULT 'primary', source_type text NOT NULL,
+      label text, annual_amount numeric(14,2) NOT NULL, taxability text NOT NULL DEFAULT 'fully_taxable',
+      start_age integer, end_age integer, indexed_to_inflation boolean NOT NULL DEFAULT false,
+      is_survivor_benefit boolean NOT NULL DEFAULT false, survivor_percentage numeric(5,2), notes text,
+      source_account_id integer, source_account_name text, profile_synced text, created_at timestamp DEFAULT now())`,
+    `CREATE INDEX IF NOT EXISTS income_sources_client_idx ON income_sources (client_id)`,
+    `ALTER TABLE income_sources ADD COLUMN IF NOT EXISTS source_account_id integer`,
+    `ALTER TABLE income_sources ADD COLUMN IF NOT EXISTS source_account_name text`,
+    `CREATE TABLE IF NOT EXISTS corporate_profiles (
+      client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
+      legal_name TEXT, operating_name TEXT, business_number TEXT, incorporation_date TEXT, province TEXT, industry TEXT,
+      employees INTEGER, website TEXT, address TEXT, city TEXT, postal_code TEXT,
+      status TEXT NOT NULL DEFAULT 'active', notes TEXT, updated_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS corporate_contacts (
+      id SERIAL PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'owner', title TEXT, email TEXT, phone TEXT,
+      ownership_pct NUMERIC(6,2), linked_client_id INTEGER, notes TEXT, created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS corporate_contacts_client_idx ON corporate_contacts(client_id)`,
+    `CREATE TABLE IF NOT EXISTS corporate_policies (
+      id SERIAL PRIMARY KEY, client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+      policy_type TEXT NOT NULL DEFAULT 'key_person', carrier TEXT, policy_number TEXT, insured_name TEXT,
+      coverage_amount NUMERIC(14,2), premium NUMERIC(12,2), premium_frequency TEXT DEFAULT 'monthly',
+      policy_owner TEXT, beneficiary TEXT, start_date TEXT, renewal_date TEXT,
+      status TEXT NOT NULL DEFAULT 'active', notes TEXT, created_at TIMESTAMP DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS corporate_policies_client_idx ON corporate_policies(client_id)`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS jurisdiction TEXT NOT NULL DEFAULT 'CA'`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS us_state TEXT`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS filing_status TEXT`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS birth_year INTEGER`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS preferred_language TEXT NOT NULL DEFAULT 'en'`,
+    `ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS institution TEXT`,
+    `ALTER TABLE household_expenses ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'joint'`,
+    `CREATE TABLE IF NOT EXISTS client_ai_auto (client_id integer PRIMARY KEY NOT NULL, enabled boolean NOT NULL DEFAULT true, status text NOT NULL DEFAULT 'idle', last_signature text, last_run_at timestamp, last_error text, runs_day date, runs_today integer NOT NULL DEFAULT 0, started_at timestamp, updated_at timestamp NOT NULL DEFAULT now())`,
+    `ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual'`,
+    `CREATE TABLE IF NOT EXISTS client_budgets (client_id integer PRIMARY KEY NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at timestamptz NOT NULL DEFAULT now())`,
+    `CREATE TABLE IF NOT EXISTS client_investor_profiles (id serial PRIMARY KEY, client_id integer NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`,
+    `CREATE INDEX IF NOT EXISTS client_investor_profiles_client_idx ON client_investor_profiles (client_id)`,
+    `ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS credit_limit decimal(15,2)`,
     // ── Subscription columns ────────────────────────────────────────────────
     `ALTER TABLE users DROP COLUMN IF EXISTS role`,
     `ALTER TABLE users DROP COLUMN IF EXISTS level`,
@@ -119,6 +177,14 @@ async function runMigrations() {
     `ALTER TABLE saved_reports ADD COLUMN IF NOT EXISTS html_content TEXT`,
     `ALTER TABLE saved_reports ADD COLUMN IF NOT EXISTS advisor_id INTEGER`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS preferred_language TEXT NOT NULL DEFAULT 'en'`,
+    `ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS institution TEXT`,
+    `ALTER TABLE household_expenses ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'joint'`,
+    `CREATE TABLE IF NOT EXISTS client_ai_auto (client_id integer PRIMARY KEY NOT NULL, enabled boolean NOT NULL DEFAULT true, status text NOT NULL DEFAULT 'idle', last_signature text, last_run_at timestamp, last_error text, runs_day date, runs_today integer NOT NULL DEFAULT 0, started_at timestamp, updated_at timestamp NOT NULL DEFAULT now())`,
+    `ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual'`,
+    `CREATE TABLE IF NOT EXISTS client_budgets (client_id integer PRIMARY KEY NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at timestamptz NOT NULL DEFAULT now())`,
+    `CREATE TABLE IF NOT EXISTS client_investor_profiles (id serial PRIMARY KEY, client_id integer NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`,
+    `CREATE INDEX IF NOT EXISTS client_investor_profiles_client_idx ON client_investor_profiles (client_id)`,
+    `ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS credit_limit decimal(15,2)`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS province TEXT`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS locale TEXT NOT NULL DEFAULT 'en'`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT`,
@@ -382,21 +448,34 @@ app.get("/api/health",    (_req, res) => res.json({ ok: true }));
 app.use("/api/auth",      authRouter);
 app.use("/api/audit",         auditRouter);
 app.use("/api/privacy",       privacyRouter);
+app.use("/api/support",       supportRouter);
 app.use("/api/health-alerts", healthAlertsRouter);
 app.use("/api/subscription", subscriptionsRouter);
 app.use("/api/admin",        adminRouter);
 app.use("/api",           goalsRouter);
+app.use("/api",           incomeRouter);
+app.use("/api/fx",        fxRouter);
 app.use("/api",           pensionRouter);
 app.use("/api/tax",       taxRouter);
 app.use("/api/us-tax",    usTaxRouter);
 app.use("/api",           financialRouter);
 app.use("/api/clients",   clientsRouter);
+app.use("/api/corporate", corporateRouter);
 app.use("/api",           simulateRouter);
 app.use("/api",           simulationRouter);
 app.use("/api/reports",   reportsRouter);
 app.use("/api",           lettersRouter);
 app.use("/api/ai",        aiVoiceRouter);
 app.use("/api/planning",  planningRouter);
+
+// ── Microsoft publisher-domain verification ───────────────────────────────────
+// Azure fetches https://<domain>/.well-known/microsoft-identity-association.json and expects the
+// app registration's client ID. Served dynamically from MICROSOFT_CLIENT_ID so no file is needed.
+app.get("/.well-known/microsoft-identity-association.json", (_req, res) => {
+  const id = process.env.MICROSOFT_CLIENT_ID;
+  if (!id) { res.status(404).json({ message: "Not configured" }); return; }
+  res.type("application/json").json({ associatedApplications: [{ applicationId: id }] });
+});
 
 // ── Static (production) ────────────────────────────────────────────────────────
 if (process.env.NODE_ENV === "production") {
@@ -407,6 +486,10 @@ if (process.env.NODE_ENV === "production") {
       if (filePath.endsWith(".css")) res.setHeader("Content-Type", "text/css");
     },
   }));
+  // Public legal pages (static HTML, no sign-in needed) — used by Compass Planning, Compass CRM
+  // and the Google / Microsoft OAuth consent screens.
+  app.get("/legal/privacy", (_req, res) => res.sendFile(path.join(dist, "legal/privacy.html")));
+  app.get("/legal/terms",   (_req, res) => res.sendFile(path.join(dist, "legal/terms.html")));
   // Admin portal — served from public/admin.html in the client build output
   app.get("/admin", (_req, res) => res.sendFile(path.join(dist, "admin.html")));
 
@@ -432,7 +515,9 @@ app.use((err: any, req: any, res: any, next: any) => {
 
 runMigrations().then(() => {
   app.listen(PORT, "0.0.0.0", () => logger.info({ port: PORT }, "FP server started"));
+  startAiAutoScheduler();
   void startCrm();
+  void startMonitor(Number(PORT));
 });
 
 export default app;

@@ -36,7 +36,8 @@ function Root() {
 
   // Authenticated → route by account type
   if (user) {
-    return user.accountType === "advisor" ? <AdvisorApp /> : <FPApp />;
+    // Solo accounts get the single-household experience (same app, same build as Planning)
+    return user.accountType === "advisor" ? <AdvisorApp /> : <FPApp soloMode />;
   }
 
   // Landing → Login flow

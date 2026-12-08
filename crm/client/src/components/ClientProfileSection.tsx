@@ -10,6 +10,7 @@
  *  - Advisor alerts
  */
 
+import { isNewHousehold, clearNewHousehold } from "@/lib/newHousehold";
 import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -83,9 +84,9 @@ function initials(first: string, last: string) {
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
-function FieldInput({ label, value, onChange, type = "text", placeholder, v }: {
+function FieldInput({ label, value, onChange, type = "text", placeholder, v, disabled }: {
   label: string; value: string; onChange: (v: string) => void;
-  type?: string; placeholder?: string;
+  type?: string; placeholder?: string; disabled?: boolean;
 }) {
   return (
     <div>
@@ -93,11 +94,12 @@ function FieldInput({ label, value, onChange, type = "text", placeholder, v }: {
         {label}
       </label>
       <input
+        disabled={disabled}
         type={type}
         value={value}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder ?? label}
-        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-200 transition"
+        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-200 transition disabled:bg-slate-50 disabled:text-slate-400"
       />
     </div>
   );
@@ -115,7 +117,7 @@ function FieldSelect({ label, value, onChange, options, v }: {
       <select
         value={value}
         onChange={e => onChange(e.target.value)}
-        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-200 transition"
+        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-violet-400 focus:ring-1 focus:ring-violet-200 transition disabled:bg-slate-50 disabled:text-slate-400"
       >
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
@@ -180,13 +182,27 @@ export function ClientProfileSection({ client, onClientUpdate, updated }: {
   const qc = useQueryClient();
   const _updateClient = useUpdateClient();
 
-  const [editing, setEditing]   = useState(false);
+  const [editing, setEditing]   = useState<boolean>(() => isNewHousehold((client as any).id));   // brand-new household → start in edit mode
+  useEffect(() => { if (isNewHousehold((client as any).id)) clearNewHousehold(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [saving, setSaving]     = useState(false);
   const [form, setForm] = useState<Record<string, unknown>>({ ...client });
   const u = (k: string, v: unknown) => setForm((f) => ({ ...f, [k]: v }));
 
   // Reset form when client changes
   useEffect(() => { setForm({ ...client }); }, [client]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Spouse address is the same as primary" — on when the saved addresses already match; keeps the spouse fields mirrored while checked.
+  const norm = (x: unknown) => String(x ?? "").trim().toLowerCase();
+  const [sameAddr, setSameAddr] = useState<boolean>(() =>
+    !!norm((client as any).address) &&
+    norm((client as any).address) === norm((client as any).spouseAddress) &&
+    norm((client as any).city) === norm((client as any).spouseCity) &&
+    norm((client as any).postalCode) === norm((client as any).spousePostalCode));
+  useEffect(() => {
+    if (!sameAddr) return;
+    setForm(f => (f.spouseAddress === (f.address ?? "") && f.spouseCity === (f.city ?? "") && f.spousePostalCode === (f.postalCode ?? ""))
+      ? f : { ...f, spouseAddress: f.address ?? "", spouseCity: f.city ?? "", spousePostalCode: f.postalCode ?? "" });
+  }, [sameAddr, form.address, form.city, form.postalCode]);
 
   const { data: overview } = useQuery<Overview>({
     queryKey: ["overview", client.id],
@@ -445,9 +461,13 @@ export function ClientProfileSection({ client, onClientUpdate, updated }: {
                   <FieldInput label="Spouse Email" type="email" value={form.spouseEmail ?? ""} onChange={v => u("spouseEmail", v)} />
                   <FieldInput label="Spouse Phone" value={form.spousePhone ?? ""} onChange={v => u("spousePhone", v)} />
                   <FieldInput label="Spouse DOB" type="date" value={form.spouseDateOfBirth?.split("T")[0] ?? ""} onChange={v => u("spouseDateOfBirth", v)} />
-                  <FieldInput label="Spouse Address" value={form.spouseAddress ?? ""} onChange={v => u("spouseAddress", v)} />
-                  <FieldInput label="Spouse City" value={form.spouseCity ?? ""} onChange={v => u("spouseCity", v)} />
-                  <FieldInput label="Spouse Postal Code" value={form.spousePostalCode ?? ""} onChange={v => u("spousePostalCode", v)} />
+                  <label className="col-span-2 flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
+                    <input type="checkbox" checked={sameAddr} onChange={e => setSameAddr(e.target.checked)} data-testid="checkbox-spouse-same-address" className="w-3.5 h-3.5 rounded border-slate-300" />
+                    Spouse address is the same as primary
+                  </label>
+                  <FieldInput label="Spouse Address" value={form.spouseAddress ?? ""} onChange={v => u("spouseAddress", v)} disabled={sameAddr} />
+                  <FieldInput label="Spouse City" value={form.spouseCity ?? ""} onChange={v => u("spouseCity", v)} disabled={sameAddr} />
+                  <FieldInput label="Spouse Postal Code" value={form.spousePostalCode ?? ""} onChange={v => u("spousePostalCode", v)} disabled={sameAddr} />
                   <FieldInput label="Spouse Occupation" value={form.spouseOccupation ?? ""} onChange={v => u("spouseOccupation", v)} />
                   {canSeeFinancial && (
                     <FieldInput label="Spouse Income ($)" type="number" value={form.spouseAnnualIncome ?? ""} onChange={v => u("spouseAnnualIncome", v)} />

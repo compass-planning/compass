@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { markNewHousehold, isNewHousehold, clearNewHousehold } from "@/lib/newHousehold";
 import { lazy, Suspense } from "react";
 import { useAuth } from "../lib/auth";
 import { token } from "../lib/api";
@@ -19,8 +20,11 @@ const ProtectionHub    = lazy(() => import("../components/ProtectionHub").then(m
 const DocumentsHub     = lazy(() => import("../components/DocumentsHub").then(m => ({ default: m.DocumentsHub })));
 const FinancialPlanHub = lazy(() => import("../components/FinancialPlanHub").then(m => ({ default: m.FinancialPlanHub })));
 const DebtTab = lazy(() => import("./MultiEntryTabs").then(m => ({ default: m.DebtTab })));
+const IncomeSourcesTab = lazy(() => import("./IncomeSourcesTab").then(m => ({ default: m.IncomeSourcesTab })));
 const GoalsTab         = lazy(() => import("./GoalsTab").then(m => ({ default: m.GoalsTab })));
 const ExpensesTab      = lazy(() => import("./ExpensesTab").then(m => ({ default: m.ExpensesTab })));
+const BudgetTab        = lazy(() => import("./BudgetTab").then(m => ({ default: m.BudgetTab })));
+const InvestorProfileTab = lazy(() => import("./InvestorProfileTab").then(m => ({ default: m.InvestorProfileTab })));
 const ReportsTab       = lazy(() => import("./ReportsTab").then(m => ({ default: m.ReportsTab })));
 const LettersTab       = lazy(() => import("./LettersTab").then(m => ({ default: m.LettersTab })));
 const AgentsTab          = lazy(() => import("./AgentsTab").then(m => ({ default: m.AgentsTab })));
@@ -90,6 +94,22 @@ function fmtNw(nw: number | null): string {
   return `$${Math.round(nw)}`;
 }
 
+/** Family name first: "Client, Alice & Bob" (shared surname), "Client, Alice & Smith, Bob" (different surnames), "Client, Alice" (single). */
+function householdName(c: { firstName: string; lastName: string; spouseFirstName?: string | null; spouseLastName?: string | null }): string {
+  const ln = (c.lastName ?? "").trim(), fn = (c.firstName ?? "").trim();
+  const primary = ln && fn ? `${ln}, ${fn}` : (ln || fn);
+  const sf = (c.spouseFirstName ?? "").trim();
+  if (!sf) return primary;
+  const sl = (c.spouseLastName ?? "").trim();
+  if (!sl || sl.toLowerCase() === ln.toLowerCase()) return `${primary} & ${sf}`;
+  return `${primary} & ${sl}, ${sf}`;
+}
+const alphaKey = (c: { lastName: string; firstName: string }) => {
+  const ch = ((c.lastName || c.firstName || "").trim()[0] ?? "#").toUpperCase();
+  return ch >= "A" && ch <= "Z" ? ch : "#";
+};
+const ALPHA = ["#", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")];
+
 // ── Household Row ─────────────────────────────────────────────────────────────
 
 function HouseholdRow({
@@ -129,27 +149,24 @@ function HouseholdRow({
   const scoreColor = score >= 85 ? "#10b981" : score >= 70 ? "#3b82f6" : score >= 50 ? "#f59e0b" : "#ef4444";
 
   return (
-    <div className={`border-b border-slate-100 last:border-0 transition-colors group ${
+    <div data-hh-letter={alphaKey(c)} className={`border-b border-slate-100 last:border-0 transition-colors group ${
       keyboardActive ? "bg-blue-50/50" : expanded ? "bg-slate-50/60" : "hover:bg-slate-50/40"
     }`}>
 
       {/* ── Main row ── */}
       <div
-        className="grid items-center px-4 py-3 cursor-pointer select-none"
-        style={{ gridTemplateColumns: "2fr 110px 100px 120px 1fr 90px" }}
+        className="grid items-center px-4 py-1.5 cursor-pointer select-none"
+        style={{ gridTemplateColumns: "minmax(0,2fr) 150px 80px 105px minmax(0,1fr) 120px" }}
         onClick={() => setExpanded(e => !e)}
       >
         {/* Household */}
         <div className="flex items-center gap-3 min-w-0">
-          <div className={`w-7 h-7 rounded-full ${avatarBg(c.firstName + c.lastName)} flex items-center justify-center text-white text-[10px] font-bold flex-shrink-0`}>
+          <div className={`w-6 h-6 rounded-full ${avatarBg(c.firstName + c.lastName)} flex items-center justify-center text-white text-[9px] font-bold flex-shrink-0`}>
             {initials(c.firstName, c.lastName)}
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 truncate leading-none mb-0.5">
-              {c.firstName} {c.lastName}
-            </div>
-            <div className="text-[10px] text-slate-400 truncate">
-              {c.email ?? c.province ?? "—"}
+            <div className="text-[13px] font-semibold text-slate-900 truncate leading-tight" title={c.email ?? undefined} data-testid={`text-household-name-${c.id}`}>
+              {householdName(c)}
             </div>
           </div>
         </div>
@@ -168,7 +185,7 @@ function HouseholdRow({
               <span className="text-[7px] font-bold" style={{ color: scoreColor }}>{score}</span>
             </div>
           </div>
-          <span className={`text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded border ${statusCls}`}>
+          <span className={`text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded border whitespace-nowrap ${statusCls}`}>
             {statusLabel}
           </span>
         </div>
@@ -185,9 +202,9 @@ function HouseholdRow({
         </div>
 
         {/* Alerts */}
-        <div>
+        <div className="pl-3">
           {actionCount > 0 ? (
-            <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-100 px-1.5 py-0.5 rounded">
+            <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-100 px-1.5 py-0.5 rounded whitespace-nowrap">
               ⚠ {actionCount} alert{actionCount > 1 ? "s" : ""}
             </span>
           ) : (
@@ -202,7 +219,7 @@ function HouseholdRow({
         <div className="flex items-center justify-end gap-1.5" onClick={e => e.stopPropagation()}>
           <button
             onClick={() => onSelect(c)}
-            className="text-[10px] font-semibold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg transition-colors border border-blue-100"
+            className="text-[10px] font-semibold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg transition-colors border border-blue-100 whitespace-nowrap"
           >
             Open →
           </button>
@@ -327,6 +344,14 @@ export function ClientsTab({ onSelect, tAdv = translations.en }: { onSelect: (c:
   const [ovData,   setOvData]   = useState<Record<number, Overview>>({});
   const [navIdx,   setNavIdx]   = useState(-1);
   const [sortBy,   setSortBy]   = useState<"name" | "score" | "nw">("score");
+  const [jump,     setJump]     = useState<{ letter: string; n: number } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!jump) return;
+    const root = listRef.current; if (!root) return;
+    const el = root.querySelector<HTMLElement>(`[data-hh-letter="${jump.letter}"]`);
+    if (el) root.scrollTo({ top: el.offsetTop - root.offsetTop, behavior: "smooth" });
+  }, [jump, sortBy]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -354,8 +379,10 @@ export function ClientsTab({ onSelect, tAdv = translations.en }: { onSelect: (c:
       const c = await api.post<Client>("/api/clients", { ...form, jurisdiction });
       setClients(p => [c, ...p]);
       setShowNew(false);
+      markNewHousehold(c.id);   // open the profile in edit mode so the rest of the info can be added
       setForm({ firstName: "", lastName: "", email: "", phone: "", province: defaultRegion });
       toast({ title: tAdv.client.clientAdded, description: `${form.firstName} ${form.lastName} added successfully` });
+      onSelect(c);
     } catch (e: any) {
       toast({ title: tAdv.common.error, description: e.message, variant: "destructive" });
     } finally { setBusy(false); }
@@ -472,19 +499,20 @@ export function ClientsTab({ onSelect, tAdv = translations.en }: { onSelect: (c:
         <div className="flex-shrink-0 bg-slate-50 border-b border-slate-200">
           <div
             className="grid items-center px-4 py-2 text-[9px] font-semibold uppercase tracking-widest text-slate-400"
-            style={{ gridTemplateColumns: "2fr 110px 100px 120px 1fr 90px" }}
+            style={{ gridTemplateColumns: "minmax(0,2fr) 150px 80px 105px minmax(0,1fr) 120px" }}
           >
-            <span>{tAdv.common.colHousehold}</span>
+            <span>{tAdv.common.colHousehold === "Ménage" ? "Nom du ménage" : "Household Name"}</span>
             <span>{tAdv.common.colScoreStatus}</span>
             <span className="text-right">{tAdv.common.colNetWorth}</span>
-            <span>{tAdv.common.colAlerts}</span>
+            <span className="pl-3">{tAdv.common.colAlerts}</span>
             <span>{tAdv.common.colNextAction}</span>
             <span className="text-right">{tAdv.common.colActions}</span>
           </div>
         </div>
 
         {/* Queue */}
-        <div className="flex-1 overflow-y-auto bg-white pb-20">
+        <div className="flex-1 min-h-0 flex bg-white">
+        <div ref={listRef} className="flex-1 min-w-0 overflow-y-auto bg-white pb-20 relative">
           {loading ? (
             <div className="flex flex-col gap-2 p-4">
               {[1,2,3,4,5].map(i => (
@@ -517,6 +545,20 @@ export function ClientsTab({ onSelect, tAdv = translations.en }: { onSelect: (c:
               />
             ))
           )}
+        </div>
+        {/* A–Z jump rail */}
+        <div className="flex-shrink-0 w-6 border-l border-slate-100 bg-slate-50/60 flex flex-col items-center justify-between py-1 select-none" data-testid="rail-alpha">
+          {ALPHA.map(L => {
+            const has = sorted.some(c => alphaKey(c) === L);
+            return (
+              <button key={L} type="button" disabled={!has} data-testid={`rail-letter-${L}`}
+                onClick={() => { setSortBy("name"); setJump(j => ({ letter: L, n: (j?.n ?? 0) + 1 })); }}
+                className={`text-[9px] leading-none font-semibold w-5 py-[1px] rounded ${has ? "text-blue-600 hover:bg-blue-600 hover:text-white" : "text-slate-300 cursor-default"}`}>
+                {L}
+              </button>
+            );
+          })}
+        </div>
         </div>
       </div>
 
@@ -634,7 +676,8 @@ export function ClientsTab({ onSelect, tAdv = translations.en }: { onSelect: (c:
 // ─────────────────────────────────────────────────────────────────────────────
 function ClientDetail({ client, onBack, onPlanSelect, onUpdate, onLocaleChange, t = translations.en, advisorLocale = "en", level }: { client: Client; onBack: () => void; onPlanSelect: (p: Plan) => void; onUpdate: (c: Client) => void; onLocaleChange: (l: ClientLocale) => void; t?: T; advisorLocale?: ClientLocale; level?: string }) {
   const [plans, setPlans]       = useState<Plan[]>([]);
-  const [editing, setEditing]   = useState(false);
+  const [editing, setEditing]   = useState<boolean>(() => isNewHousehold(client.id));   // brand-new household → start in edit mode
+  useEffect(() => { if (isNewHousehold(client.id)) clearNewHousehold(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [form, setForm]         = useState<Partial<Client>>({ ...client });
   const [busy, setBusy]         = useState(false);
   const [newPlanName, setNewPlanName] = useState(t.client.financialPlanName);
@@ -1035,6 +1078,8 @@ function ExecField({ label, value, mono = false, onSave, type = "text" }: {
 // Main App
 // ─────────────────────────────────────────────────────────────────────────────
 interface AppProps {
+  /** Compass Solo: one household per login, no client list / agents / documents / meeting recorder */
+  soloMode?: boolean;
   /** When true, this component is rendered inside AdvisorApp — hide own sidebar */
   advisorMode?: boolean;
   /** Pre-select this client ID (advisor picks a client from the dashboard) */
@@ -1048,6 +1093,7 @@ interface AppProps {
 }
 
 export default function App({
+  soloMode = false,
   advisorMode = false,
   preSelectedClientId,
   activeTab: externalTab,
@@ -1061,7 +1107,8 @@ export default function App({
   const level = "enhanced"; // Compass Planning: all users get full access
   const [showForceReset, setShowForceReset] = useState(!!user?.mustResetPassword);
   const [showChangePw, setShowChangePw]     = useState(false);
-  const [tab, setTab] = useState<Tab>("clients");
+  const [tab, setTab] = useState<Tab>(soloMode ? "overview" : "clients");
+  const [bootError, setBootError] = useState<string | null>(null);
   const [nwSubtabHint, setNwSubtabHint] = useState<string | undefined>(undefined);
   const [person, setPerson] = useState<"primary"|"spouse"|"combined">("primary");
   const [client, setClient]       = useState<Client | null>(null);
@@ -1073,6 +1120,33 @@ export default function App({
     const lang = (client.preferredLanguage ?? (client.province === "QC" ? "fr" : "en")) as ClientLocale;
     setClientLocale(lang);
   }, [client?.id, client?.preferredLanguage]);
+
+  // Solo: one household per login. Load it, or create it the first time.
+  useEffect(() => {
+    if (!soloMode) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await api.get<Client[]>("/api/clients");
+        let c = list[0];
+        if (!c) {
+          c = await api.post<Client>("/api/clients", {
+            firstName: user?.firstName || "My",
+            lastName: user?.lastName || "Household",
+            email: user?.email || "",
+            province: user?.province || "ON",
+            jurisdiction: user?.jurisdiction === "US" ? "US" : "CA",
+          });
+          markNewHousehold(c.id);   // open the profile in edit mode so spouse / kids / details can be added
+          if (!cancelled) setTab("profile" as Tab);
+        }
+        if (!cancelled) setClient(c);
+      } catch (e: any) {
+        if (!cancelled) setBootError(e?.message ?? "Could not load your household");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [soloMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // In advisor mode: load the pre-selected client and sync tab from parent
   useEffect(() => {
@@ -1129,7 +1203,7 @@ export default function App({
     { id: "nav-documents",  label: "Go to Documents",     group: "Navigate", icon: FileText,        shortcut: "G Doc", run: () => client && setTab("documents") },
     // Actions
     { id: "add-client",     label: "Add Client",          group: "Actions",  icon: Plus,            shortcut: "N",     run: () => { setShowClientDetail(false); setTab("clients"); } },
-  ].filter(a => !["nav-overview","nav-dashboard","nav-retirement","nav-protection","nav-cashflow","nav-goals","nav-networth","nav-tax","nav-ai","nav-documents"].includes(a.id) || !!client);
+  ].filter(a => !(soloMode && ["nav-clients","nav-documents","add-client"].includes(a.id))).filter(a => !["nav-overview","nav-dashboard","nav-retirement","nav-protection","nav-cashflow","nav-goals","nav-networth","nav-tax","nav-ai","nav-documents"].includes(a.id) || !!client);
 
   useHotkeys({
     "mod+k": () => setCommandOpen(true),
@@ -1233,7 +1307,7 @@ export default function App({
         </div>
       )}
       {!advisorMode && (
-        <Sidebar activeTab={tab} onTab={t => {
+        <Sidebar solo={soloMode} activeTab={tab} onTab={t => {
           if (t === "clients") { setShowClientDetail(false); onBackToClients?.(); }
           setTab(t as any);
           onTabChange?.(t);
@@ -1248,7 +1322,7 @@ export default function App({
         <header className="flex-shrink-0 h-12 bg-white/60 backdrop-blur-md border-b border-slate-200/80 flex items-center px-5 justify-between relative z-10">
           <div className="flex items-center gap-3">
            <span className="text-[11px] font-bold tracking-[0.14em] uppercase text-brand-gradient border-r border-slate-200 pr-3 mr-1">
-             Compass Planning
+             {soloMode ? "Compass Solo" : "Compass Planning"}
           </span>
             {client && (
               <>
@@ -1256,7 +1330,7 @@ export default function App({
                   {initials(client.firstName, client.lastName)}
                 </div>
                 <button
-                  onClick={() => { setTab("clients"); setShowClientDetail(true); }}
+                  onClick={() => { if (soloMode) { setTab("profile" as Tab); return; } setTab("clients"); setShowClientDetail(true); }}
                   className="text-sm font-semibold text-slate-800 hover:text-cyan-600 hover:underline transition-colors"
                   title="Edit client">
                   {client.spouseFirstName ? `${client.lastName} Family` : `${client.firstName} ${client.lastName}`}
@@ -1275,7 +1349,7 @@ export default function App({
               <Search className="w-3 h-3" />
               <kbd className="font-mono text-[10px]">⌘K</kbd>
             </button>
-            {client && (
+            {client && !soloMode && (
               <MeetingRecorderTrigger
                 clientId={client.id}
                 clientName={client.spouseFirstName ? `${client.lastName} Family` : `${client.firstName} ${client.lastName}`}
@@ -1285,7 +1359,7 @@ export default function App({
             <button onClick={() => setShowChangePw(true)} title="Change password" className="text-slate-400 hover:text-cyan-600 transition-colors">
               <KeyRound className="w-4 h-4" />
             </button>
-            <button onClick={() => { setTab("agents"); logout(); }} title="Sign out" className="text-slate-400 hover:text-rose-500 transition-colors">
+            <button onClick={() => { if (!soloMode) setTab("agents"); logout(); }} title="Sign out" className="text-slate-400 hover:text-rose-500 transition-colors">
               <LogOut className="w-4 h-4" />
             </button>
           </div>
@@ -1297,7 +1371,7 @@ export default function App({
         {/* Content — wrap in fp-insightled so EVERY tab gets the
             light-grey page + dark-card treatment (sidebar/header are outside) */}
         <div key={tab} className={`flex-1 fp-insightled animate-in fade-in duration-300 ${
-            (tab === "networth" || tab === "clients") ? "overflow-hidden" : "overflow-y-auto"
+            (tab === "networth" || (tab === "clients" && !soloMode)) ? "overflow-hidden" : "overflow-y-auto"
         }`}>
           <Suspense fallback={<TabLoader />}>
           {/* Global context bar — shown when a client is selected and not on overview/clients */}
@@ -1315,13 +1389,18 @@ export default function App({
               )}
             </div>
           )}
-          {tab === "clients" && !showClientDetail && (
+          {soloMode && !client && (
+            <div className="flex flex-col items-center justify-center h-full text-center p-8">
+              {bootError ? <p className="text-sm text-red-500">{bootError}</p> : <TabLoader />}
+            </div>
+          )}
+          {!soloMode && tab === "clients" && !showClientDetail && (
             <ClientsTab onSelect={selectClient} tAdv={tAdvisor} />
           )}
-          {tab === "clients" && showClientDetail && client && (
+          {!soloMode && tab === "clients" && showClientDetail && client && (
             <ClientDetail client={client} onBack={backToClients} onPlanSelect={selectPlan} onUpdate={setClient} onLocaleChange={setClientLocale} t={tAdvisor} advisorLocale={advisorLocale} level={level} />
           )}
-          {tab !== "agents" && tab !== "clients" && !client && (
+          {!soloMode && tab !== "agents" && tab !== "clients" && !client && (
             <div className="flex flex-col items-center justify-center h-full text-center p-8">
               <div className="w-16 h-16 bg-white border border-slate-200/80 rounded-2xl flex items-center justify-center mb-4 shadow-sm">
                 <Users className="w-8 h-8 text-slate-400" />
@@ -1333,10 +1412,10 @@ export default function App({
               </button>
             </div>
           )}
-          {tab === "agents"  && <AgentsTab />}
+          {!soloMode && tab === "agents"  && <AgentsTab />}
           {tab === "overview" && client && <ClientOverview client={client as any} onNavigate={(tab) => setTab(tab as Tab)} t={tAdvisor} />}
           {tab === "profile"  && client && <ClientDetail client={client} onBack={() => setTab("overview" as Tab)} onPlanSelect={selectPlan} onUpdate={setClient} onLocaleChange={setClientLocale} t={tAdvisor} advisorLocale={advisorLocale} level={level} />}
-          {tab === "dashboard" && client && <InsightLedDashboard clientId={client.id} client={client} t={tAdvisor} onNavigate={(tab) => { const [tabKey, subtab] = tab.split(":"); setTab(tabKey as Tab); setNwSubtabHint(subtab); }} />}
+          {tab === "dashboard" && client && <InsightLedDashboard solo={soloMode} clientId={client.id} client={client} t={tAdvisor} onNavigate={(tab) => { const [tabKey, subtab] = tab.split(":"); setTab(tabKey as Tab); setNwSubtabHint(subtab); }} />}
 
           {/* ── Merged Insight-Led hubs ─────────────────────────────────────────
               Each hub provides its own dark Insight-Led shell with sub-tabs.
@@ -1350,8 +1429,25 @@ export default function App({
           {tab === "taxestate" && client && (
             <TaxEstateHub clientId={client.id} client={client} person={person} onPersonChange={setPerson} t={tAdvisor} />
           )}
-          {tab === "documents" && client && (
+          {!soloMode && tab === "documents" && client && (
             <DocumentsHub clientId={client.id} client={client} t={tAdvisor} advisorLocale={advisorLocale} />
+          )}
+          {tab === "income" && client && (
+            <div className="h-full overflow-auto p-4 md:p-6">
+              <QueryClientProvider client={queryClient}>
+                <IncomeSourcesTab clientId={client.id} isFr={advisorLocale === "fr"} />
+              </QueryClientProvider>
+            </div>
+          )}
+          {tab === "budget" && client && (
+            <div className="h-full overflow-auto p-4 md:p-6">
+              <BudgetTab clientId={client.id} basePath="/api/clients" isFr={advisorLocale === "fr"} />
+            </div>
+          )}
+          {tab === "investorprofile" && client && (
+            <div className="h-full overflow-auto p-4 md:p-6">
+              <InvestorProfileTab clientId={client.id} basePath="/api/clients" isFr={advisorLocale === "fr"} />
+            </div>
           )}
           {tab === "fp" && client && (
             <FinancialPlanHub clientId={client.id} client={client} t={tAdvisor} />

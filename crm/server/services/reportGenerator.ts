@@ -13,7 +13,9 @@ function fmt(n: number, d = 0): string {
 function fmtCad(n: number): string { return `$${fmt(n)}`; }
 function v(s: any): number { return parseFloat(String(s ?? "0")) || 0; }
 
-const DEFAULT_FIRM = "Knights of Columbus";
+// Company name shown on reports. Set per request (from the company account) via setReportFirm() just before generating.
+let DEFAULT_FIRM = "";
+export function setReportFirm(name?: string | null) { DEFAULT_FIRM = (name ?? "").trim(); }
 
 function htmlShell(title: string, body: string): string {
   return `<!DOCTYPE html>
@@ -722,14 +724,14 @@ ${data.education.length>0?`<div class="section"><h2 class="section-title">Educat
 
 
 
-// -- Knights of Columbus Report Types -------------------------------------------------
+// -- Additional Report Types -------------------------------------------------
 interface ReportClient { id: number; firstName: string; lastName: string; email?: string; phone?: string; dateOfBirth?: string; province?: string; spouseFirstName?: string; spouseLastName?: string; spouseDateOfBirth?: string; annualIncome?: string | number; spouseAnnualIncome?: string | number; [key: string]: any; }
 interface ReportSimulation { successRate: number; p10: number; p25: number; p50: number; p75: number; p90: number; simulationCount?: number; yearsProjected?: number; percentileBands: PercentileBands; medianPath?: number[]; finalBalancePercentiles?: { p10: number; p25: number; p50: number; p75: number; p90: number }; }
 interface ReportNetWorthEntry { id: number; type: string; category: string; name?: string; value: string | number; owner?: string; }
 interface ReportProduct { id: number; type?: string; carrier?: string; coverageAmount?: string | number; premium?: string | number; status?: string; [key: string]: any; }
 function pct(n: number, decimals = 1): string { return `${(n * 100).toFixed(decimals)}%`; }
 
-// -- Monte Carlo Chart (from Knights of Columbus) -------------------------------------
+// -- Monte Carlo Chart -------------------------------------
 interface PercentileBands { p10: number[]; p25: number[]; p50: number[]; p75: number[]; p90: number[]; }
 function svgMonteCarloChart(
   bands:        PercentileBands,
@@ -845,7 +847,7 @@ function svgMonteCarloChart(
 // G - G -  Comprehensive Report G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - G - 
 
 
-// -- Additional Reports (from Knights of Columbus) ------------------------------------
+// -- Additional Reports  ------------------------------------
 export function generateRetirementReport(data: {
   client:     ReportClient;
   retirement: Record<string, unknown> | null;

@@ -8,7 +8,7 @@
  * - No modals. Inline expansion. Sticky intelligence rail.
  */
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, createContext, useContext } from "react";
 import {
   Shield, AlertTriangle, CheckCircle, ChevronDown, ChevronUp,
   Plus, Table, TrendingUp, TrendingDown, Clock, User,
@@ -151,6 +151,42 @@ function StatusDot({ level }: { level: "low" | "medium" | "high" | "ok" | "warn"
 
 // ── Inline Edit Field ─────────────────────────────────────────────────────────
 
+// ── Who can be insured: primary, spouse and children recorded on the household ────────────────────────────────────
+// Stored values stay compatible with older data: "primary", "spouse", or the child's name.
+export interface InsuredChoice { value: string; label: string; name: string }
+const InsuredCtx = createContext<InsuredChoice[]>([]);
+
+function buildInsuredChoices(client: any, extraChildren: string[] = []): InsuredChoice[] {
+  const full = (a?: string | null, b?: string | null) => [a, b].filter(Boolean).join(" ").trim();
+  const pName = full(client?.firstName, client?.lastName) || "Primary";
+  const out: InsuredChoice[] = [{ value: "primary", name: pName, label: `${pName} (Primary)` }];
+  const sName = full(client?.spouseFirstName, client?.spouseLastName);
+  if (sName) out.push({ value: "spouse", name: sName, label: `${sName} (Spouse)` });
+  const seen = new Set<string>();
+  const deps: any[] = Array.isArray(client?.dependants) ? client.dependants : [];
+  for (const d of deps) {
+    const n = String(d?.name ?? "").trim();
+    if (!n || seen.has(n.toLowerCase())) continue;
+    seen.add(n.toLowerCase());
+    out.push({ value: n, name: n, label: `${n} (${d?.relationship || "Child"})` });
+  }
+  for (const n0 of extraChildren) {
+    const n = String(n0 ?? "").trim();
+    if (!n || seen.has(n.toLowerCase())) continue;
+    seen.add(n.toLowerCase());
+    out.push({ value: n, name: n, label: `${n} (Child)` });
+  }
+  return out;
+}
+
+/** Options for an insured dropdown; a value saved before this dropdown existed is kept so editing never blanks it. */
+function insuredOptions(choices: InsuredChoice[], current: string) {
+  const list = [...choices];
+  if (current && !list.some((c) => c.value === current)) list.push({ value: current, name: current, label: current });
+  return { options: list.map((c) => c.value), labels: list.map((c) => c.label) };
+}
+const insuredDisplay = (choices: InsuredChoice[], v: string) => choices.find((c) => c.value === v)?.name ?? v;
+
 function EditField({ label, value, onChange, type = "text", options, optionLabels }: {
   label: string; value: string; onChange: (v: string) => void;
   type?: string; options?: string[]; optionLabels?: string[];
@@ -181,6 +217,7 @@ function PolicyRow({
   onDelete: (id: number) => Promise<void>;
   defaultExpanded?: boolean;
 }) {
+  const insuredChoices = useContext(InsuredCtx);
   const { locale } = useLocale();
   const t = translations[locale as "en"|"fr"] ?? translations.en;
   const [expanded, setExpanded]   = useState(defaultExpanded);
@@ -231,7 +268,7 @@ function PolicyRow({
           <StatusDot level={risk} />
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-900 truncate">{policy.type}</div>
-            <div className="text-[10px] text-slate-400 truncate">{policy.insured}</div>
+            <div className="text-[10px] text-slate-400 truncate">{insuredDisplay(insuredChoices, policy.insured)}</div>
           </div>
         </div>
 
@@ -289,7 +326,7 @@ function PolicyRow({
             <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <EditField label={t.insurance.policyType} value={form.type} onChange={u("type")} options={POLICY_TYPES} />
-                <EditField label={t.insurance.insured} value={form.insured} onChange={u("insured")} />
+                <EditField label={t.insurance.insured} value={form.insured} onChange={u("insured")} options={insuredOptions(insuredChoices, form.insured).options} optionLabels={insuredOptions(insuredChoices, form.insured).labels} />
                 <EditField label={t.insurance.carrier} value={form.carrier ?? ""} onChange={u("carrier")} />
                 <EditField label={t.insurance.policyNumber} value={form.policyNumber ?? ""} onChange={u("policyNumber")} />
               </div>
@@ -354,8 +391,9 @@ function AddPolicyForm({ onSave, onCancel, t = translations.en }: {
   onCancel: () => void;
   t?: T;
 }) {
+  const insuredChoices = useContext(InsuredCtx);
   const [form, setForm] = useState({
-    type: t.insurance.termLife, insured: "", carrier: "", policyNumber: "",
+    type: t.insurance.termLife, insured: insuredChoices[0]?.value ?? "primary", carrier: "", policyNumber: "",
     coverageAmount: "", premium: "", premiumFrequency: t.common.monthly,
     issueDate: "", expiryDate: "", beneficiary: "", riders: "", notes: "",
   });
@@ -381,7 +419,7 @@ function AddPolicyForm({ onSave, onCancel, t = translations.en }: {
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
           <EditField label={t.insurance.policyType} value={form.type} onChange={u("type")} options={POLICY_TYPES} optionLabels={POLICY_TYPES.map(p => policyTypeLabel(p, t))} />
-          <EditField label={t.insurance.insuredPerson} value={form.insured} onChange={u("insured")} />
+          <EditField label={t.insurance.insuredPerson} value={form.insured} onChange={u("insured")} options={insuredOptions(insuredChoices, form.insured).options} optionLabels={insuredOptions(insuredChoices, form.insured).labels} />
           <EditField label={t.insurance.carrier} value={form.carrier} onChange={u("carrier")} />
           <EditField label={t.insurance.coverageAmt} value={form.coverageAmount} onChange={u("coverageAmount")} type="number" />
         </div>
@@ -513,7 +551,17 @@ function GroupedPolicies({ policies, onSave, onDelete }: {
 }
 
 
-export function PoliciesTab({ clientId, client, t }: Props) {
+export function PoliciesTab(props: Props) {
+  const { client } = props;
+  const choices = buildInsuredChoices(client);
+  return (
+    <InsuredCtx.Provider value={choices}>
+      <PoliciesTabInner {...props} />
+    </InsuredCtx.Provider>
+  );
+}
+
+function PoliciesTabInner({ clientId, client, t }: Props) {
   const [policies,      setPolicies]     = useState<Policy[]>([]);
   const [loading,       setLoading]      = useState(true);
   const [showAdd,       setShowAdd]      = useState(false);

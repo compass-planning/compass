@@ -12,7 +12,7 @@ export const REPORT_CSS = `
   }
   html { font-size: 13px; }
   body { font-family:'Inter',system-ui,sans-serif; color:var(--text); background:#F0F2F5; line-height:1.6; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-  .page { width:794px; min-height:1123px; margin:0 auto 32px; background:white; padding:48px 56px; box-shadow:0 4px 24px rgba(0,0,0,.10); }
+  .page { width:816px; min-height:1056px; margin:0 auto 28px; background:white; padding:44px 54px; box-shadow:0 4px 24px rgba(0,0,0,.10); }
   .cover { display:flex; flex-direction:column; min-height:1060px; background:white; }
   .cover-header { background:var(--navy); color:white; padding:40px 56px 32px; margin:-48px -56px 0; }
   .cover-logo-row { display:flex; align-items:center; justify-content:space-between; margin-bottom:48px; }
@@ -110,11 +110,14 @@ export const REPORT_CSS = `
   .badge{display:inline-block;padding:2px 8px;border-radius:99px;font-size:10px;font-weight:600;letter-spacing:.3px}
   .badge.green{background:var(--green-bg);color:var(--green)}.badge.red{background:var(--red-bg);color:var(--red)}.badge.amber{background:var(--amber-bg);color:var(--amber)}.badge.blue{background:var(--light-blue);color:var(--blue)}.badge.navy{background:var(--navy);color:white}
   .no-break{page-break-inside:avoid}
+  #printBtn,.print-btn{display:none!important}
+  @media screen { #printBtn,.print-btn { display:flex!important; } }
   @media print{
+    #printBtn,.print-btn{display:none!important}
     body{background:white}
-    .page{width:100%;margin:0;padding:18mm 20mm;box-shadow:none;page-break-after:always}
+    .page{width:100%;margin:0;padding:0.75in 0.85in;box-shadow:none;page-break-after:always}
     .page:last-child{page-break-after:avoid}
     thead{display:table-header-group}
   }
-  @page{size:A4;margin:18mm 20mm}
+  @page{size:letter portrait;margin:0.75in 0.85in}
 `;

@@ -11,28 +11,33 @@
  *   AI Insights, Documents, Financial Plan
  */
 import React from "react";
+import { ReportProblem } from "../components/ReportProblem";
 import {
   Users, LayoutDashboard, Scale, PiggyBank,
   Shield, Receipt, Brain, TrendingUp,
   FileText, Target, Sparkles, UserCog,
   CreditCard, Building2, Globe, LogOut,
-  Settings,
+  Settings, Wallet, Gauge, Briefcase,
 } from "lucide-react";
 import { CompassLogo } from "../components/CompassLogo";
 
 export type AdvisorTab =
   // top-level
   | "clients"
+  | "corporate"
   | "setup"
   // per-client
   | "overview"
   | "dashboard"
   | "networth"
+  | "income"
   | "goals"
   | "debt"
   | "retirementhub"
   | "protection"
   | "expenses"
+  | "budget"
+  | "investorprofile"
   | "taxestate"
   | "ai"
   | "documents"
@@ -73,6 +78,7 @@ const GROUPS: Group[] = [
     labelFr: null,
     tabs: [
       { key: "clients", labelEn: "Clients",       labelFr: "Clients",         icon: Users },
+      { key: "corporate", labelEn: "Corporate Clients", labelFr: "Clients corporatifs", icon: Briefcase },
       { key: "setup",   labelEn: "Setup",          labelFr: "Configuration",   icon: Settings },
     ],
   },
@@ -94,11 +100,14 @@ const GROUPS: Group[] = [
     onlyWhenClient: true,
     tabs: [
       { key: "networth",      labelEn: "Net Worth",    labelFr: "Valeur nette",    icon: Scale,       requiresClient: true },
+      { key: "income",        labelEn: "Income Sources", labelFr: "Revenus",        icon: TrendingUp,  requiresClient: true },
       { key: "goals",         labelEn: "Goals",        labelFr: "Objectifs",       icon: Target,      requiresClient: true },
       { key: "debt",          labelEn: "Debt",         labelFr: "Dettes",          icon: CreditCard,  requiresClient: true },
       { key: "retirementhub", labelEn: "Retirement",   labelFr: "Retraite",        icon: PiggyBank,   requiresClient: true },
       { key: "protection",    labelEn: "Insurance",    labelFr: "Assurance",       icon: Shield,      requiresClient: true },
       { key: "expenses",      labelEn: "Cash Flow",    labelFr: "Flux de trésor.", icon: Receipt,     requiresClient: true },
+      { key: "budget",        labelEn: "Budget",       labelFr: "Budget",          icon: Wallet,      requiresClient: true },
+      { key: "investorprofile", labelEn: "Investor Profile", labelFr: "Profil d'investisseur", icon: Gauge, requiresClient: true },
       { key: "taxestate",     labelEn: "Tax & Estate", labelFr: "Impôt & Succès",  icon: Building2,   requiresClient: true },
     ],
   },
@@ -258,6 +267,7 @@ export function AdvisorSidebar({
               Online
             </span>
           </div>
+          <ReportProblem compact className="p-1 rounded transition-colors text-white/25 hover:text-white" />
           {onLogout && (
             <button
               onClick={onLogout}

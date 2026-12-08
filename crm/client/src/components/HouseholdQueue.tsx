@@ -3,7 +3,8 @@
  */
 
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { markNewHousehold } from "@/lib/newHousehold";
 import { Search, Plus, Trash2, ChevronUp, ChevronDown, Users } from "lucide-react";
 import { api } from "../lib/api";
 import { toast } from "@/hooks/use-toast";
@@ -14,6 +15,7 @@ interface Client {
   id: number; firstName: string; lastName: string;
   email: string | null; phone: string | null;
   province: string | null;
+  spouseFirstName?: string | null; spouseLastName?: string | null;
 }
 
 interface Overview {
@@ -28,6 +30,22 @@ interface Props {
 }
 
 const PROVINCES = ["AB","BC","MB","NB","NL","NS","NT","NU","ON","PE","QC","SK","YT"];
+
+/** Family name first: "Client, Alice & Bob" (shared surname), "Client, Alice & Smith, Bob" (different surnames), "Client, Alice" (single). */
+export function householdName(c: { firstName: string; lastName: string; spouseFirstName?: string | null; spouseLastName?: string | null }): string {
+  const ln = (c.lastName ?? "").trim(), fn = (c.firstName ?? "").trim();
+  const primary = ln && fn ? `${ln}, ${fn}` : (ln || fn);
+  const sf = (c.spouseFirstName ?? "").trim();
+  if (!sf) return primary;
+  const sl = (c.spouseLastName ?? "").trim();
+  if (!sl || sl.toLowerCase() === ln.toLowerCase()) return `${primary} & ${sf}`;
+  return `${primary} & ${sl}, ${sf}`;
+}
+const alphaKey = (c: { lastName: string; firstName: string }) => {
+  const ch = ((c.lastName || c.firstName || "").trim()[0] ?? "#").toUpperCase();
+  return ch >= "A" && ch <= "Z" ? ch : "#";
+};
+const ALPHA = ["#", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")];
 
 function householdScore(ov: Overview | null): number {
   if (!ov) return 0;
@@ -119,20 +137,20 @@ function HouseholdRow({ c, onSelect, onDelete, onOvReady, keyboardActive, canDel
 
   return (
     <div
-      className={`group bg-white border rounded-xl transition-all duration-150 cursor-pointer ${
+      data-hh-letter={alphaKey(c)}
+      className={`group bg-white border rounded-lg transition-all duration-150 cursor-pointer ${
         keyboardActive ? "border-violet-400 shadow-md" : "border-slate-200 hover:border-violet-300 hover:shadow-sm"
       }`}
       onClick={() => onSelect(c.id)}
       tabIndex={0}
       onKeyDown={e => { if (e.key === "Enter" || e.key === " ") onSelect(c.id); }}
     >
-      <div className="flex items-center gap-3 p-3">
-        <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-bold flex-shrink-0 ${avatarBg(c.firstName + c.lastName)}`}>
+      <div className="flex items-center gap-2.5 px-3 py-1.5">
+        <div className={`w-7 h-7 rounded-full flex items-center justify-center text-white text-[10px] font-bold flex-shrink-0 ${avatarBg(c.firstName + c.lastName)}`}>
           {initials(c.firstName, c.lastName)}
         </div>
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold text-slate-900 truncate">{c.firstName} {c.lastName}</p>
-          {c.email && <p className="text-[11px] text-slate-400 truncate">{c.email}</p>}
+          <p className="text-[13px] font-semibold text-slate-900 truncate leading-tight" title={c.email ?? undefined} data-testid={`text-household-name-${c.id}`}>{householdName(c)}</p>
         </div>
         {showFinancial && (
           <div className={`flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${statusCls}`}>
@@ -193,6 +211,7 @@ export function HouseholdQueue({ onSelect }: Props) {
   const [kbIndex, setKbIndex]     = useState(-1);
   const { data: me } = useCurrentStaff();
   const isGM = me?.role === "general_manager";
+  const canDeleteClients = isGM || me?.role === "sales_manager";
   const showFinancial = !!me && me.role !== "office_admin" && me.role !== "advisor_admin";
   // The same "who can I assign to" list the server enforces (GM/office admin: anyone; sales manager: GM + self + own team; advisor: self).
   const { data: assignable = [] } = useQuery<{ id: number; firstName: string; lastName: string; role: string }[]>({ queryKey: ["/api/crm/staff/assignable-advisors"] });
@@ -217,10 +236,18 @@ export function HouseholdQueue({ onSelect }: Props) {
 
   const filtered = clients.filter(c => {
     const term = search.toLowerCase();
-    const matchName = `${c.firstName} ${c.lastName} ${c.email ?? ""}`.toLowerCase().includes(term);
+    const matchName = `${c.firstName} ${c.lastName} ${c.spouseFirstName ?? ""} ${c.spouseLastName ?? ""} ${c.email ?? ""}`.toLowerCase().includes(term);
     const matchProv = !province || c.province === province;
     return matchName && matchProv;
   });
+
+  const sortedList = [...filtered].sort((a, b) => `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`, undefined, { sensitivity: "base" }));
+  const listRef = useRef<HTMLDivElement>(null);
+  const jumpTo = (L: string) => {
+    const root = listRef.current; if (!root) return;
+    const el = root.querySelector<HTMLElement>(`[data-hh-letter="${L}"]`);
+    if (el) root.scrollTo({ top: el.offsetTop - root.offsetTop - 8, behavior: "smooth" });
+  };
 
   const totalNW = Object.values(overviews).reduce((s, o) => s + (o.aum || 0), 0); // AUM = managed RRSP/TFSA/Non-Reg only
   const avgScore = filtered.length
@@ -230,10 +257,12 @@ export function HouseholdQueue({ onSelect }: Props) {
   const handleAdd = async () => {
     if (!form.firstName || !form.lastName) return;
     try {
-      await api.post("/api/crm/clients", { ...form, advisorId: assignTo ? Number(assignTo) : null });
+      const created: any = await api.post("/api/crm/clients", { ...form, advisorId: assignTo ? Number(assignTo) : null });
       setForm({ firstName: "", lastName: "", email: "", phone: "", province: "" });
       setShowAdd(false);
       load();
+      // Open the new household's profile in edit mode so the rest of the info can be filled in.
+      if (created?.id) { markNewHousehold(created.id); onSelect(created.id); }
     } catch (err) {
       toast({
         title: isFr ? "Erreur lors de l'ajout" : "Error adding client",
@@ -326,7 +355,8 @@ export function HouseholdQueue({ onSelect }: Props) {
       </div>
 
       {/* List */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-2">
+      <div className="flex-1 min-h-0 flex">
+      <div ref={listRef} className="flex-1 min-w-0 overflow-y-auto p-4 space-y-1.5">
         {loading ? (
           [...Array(5)].map((_, i) => (
             <div key={i} className="h-16 bg-white border border-slate-200 rounded-xl animate-pulse" />
@@ -339,12 +369,12 @@ export function HouseholdQueue({ onSelect }: Props) {
             </p>
           </div>
         ) : (
-          filtered.map((c, i) => (
+          sortedList.map((c, i) => (
             <HouseholdRow
               key={c.id}
               c={c}
               onSelect={onSelect}
-              canDelete={isGM}
+              canDelete={canDeleteClients}
               showFinancial={showFinancial}
               onDelete={id => setClients(cs => cs.filter(x => x.id !== id))}
               onOvReady={(id, ov) => setOverviews(o => ({ ...o, [id]: ov }))}
@@ -352,6 +382,19 @@ export function HouseholdQueue({ onSelect }: Props) {
             />
           ))
         )}
+      </div>
+      {/* A–Z jump rail */}
+      <div className="flex-shrink-0 w-6 border-l border-slate-200 bg-white flex flex-col items-center justify-between py-1.5 select-none" data-testid="rail-alpha">
+        {ALPHA.map(L => {
+          const has = sortedList.some(c => alphaKey(c) === L);
+          return (
+            <button key={L} type="button" disabled={!has} data-testid={`rail-letter-${L}`} onClick={() => jumpTo(L)}
+              className={`text-[9px] leading-none font-semibold w-5 py-[1px] rounded ${has ? "text-violet-700 hover:bg-violet-600 hover:text-white" : "text-slate-300 cursor-default"}`}>
+              {L}
+            </button>
+          );
+        })}
+      </div>
       </div>
     </div>
   );

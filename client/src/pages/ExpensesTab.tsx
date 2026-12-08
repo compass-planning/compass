@@ -7,7 +7,7 @@ import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis
 // Category keys stored in DB (always English)
 const EXPENSE_CATEGORIES = [
   "Housing", "Utilities", "Food & Groceries", "Transportation",
-  "Healthcare", "Insurance Premiums", "Childcare & Education",
+  "Healthcare", "Insurance Premiums", "Childcare & Education", "Spousal Support", "Child Support",
   "Entertainment & Leisure", "Clothing & Personal Care",
   "Savings & Investments", "Debt Payments", "Travel", "Other",
 ];
@@ -20,6 +20,8 @@ const CAT_COLORS: Record<string, string> = {
   "Healthcare":               "#ef4444",
   "Insurance Premiums":       "#f59e0b",
   "Childcare & Education":    "#ec4899",
+  "Spousal Support":          "#d946ef",
+  "Child Support":            "#fb7185",
   "Entertainment & Leisure":  "#14b8a6",
   "Clothing & Personal Care": "#a78bfa",
   "Savings & Investments":    "#22c55e",
@@ -38,6 +40,8 @@ function catLabel(cat: string, t: import("../i18n/translations").T): string {
     "Healthcare":               t.cashFlow.healthcare,
     "Insurance Premiums":       t.cashFlow.insurancePremiums,
     "Childcare & Education":    t.cashFlow.childcareEducation,
+    "Spousal Support":          t.cashFlow.spousalSupport,
+    "Child Support":            t.cashFlow.childSupport,
     "Entertainment & Leisure":  t.cashFlow.entertainmentLeisure,
     "Clothing & Personal Care": t.cashFlow.clothingPersonalCare,
     "Savings & Investments":    t.cashFlow.savingsInvestments,
@@ -57,6 +61,7 @@ interface Expense {
   includeInRetirement: boolean;
   retirementAdjustmentPct: number;
   notes: string | null;
+  owner?: string | null;
 }
 
 async function apiReq(method: string, path: string, body?: unknown) {
@@ -85,10 +90,24 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
   const qc = useQueryClient();
   const key = ["expenses", clientId];
 
-  const { data: expenses = [] } = useQuery<Expense[]>({
+  const { data: allExpenses = [] } = useQuery<Expense[]>({
     queryKey: key,
     queryFn: () => apiReq("GET", `/api/clients/${clientId}/expenses`),
   });
+  const { data: clientInfo } = useQuery<any>({
+    queryKey: ["expense-client", clientId],
+    queryFn: () => apiReq("GET", `/api/clients/${clientId}`),
+  });
+  // Who an expense belongs to: the primary client, the spouse, or the household as a whole (the default).
+  const hasSpouse = !!(clientInfo?.spouseFirstName || clientInfo?.spouseName);
+  const ownerOptions = [
+    { id: "joint", label: "Household" },
+    { id: "primary", label: clientInfo?.firstName || "Client" },
+    ...(hasSpouse ? [{ id: "spouse", label: clientInfo?.spouseFirstName || "Spouse" }] : []),
+  ];
+  const [view, setView] = useState<string>("all");
+  const expenses = view === "all" ? allExpenses : allExpenses.filter(e => (e.owner ?? "joint") === view);
+  const defaultOwner = view === "all" ? "joint" : view;
 
   const createExp = useMutation({ mutationFn: (d: any) => apiReq("POST", `/api/clients/${clientId}/expenses`, d), onSuccess: () => qc.invalidateQueries({ queryKey: key }) });
   const updateExp = useMutation({ mutationFn: ({ id, ...d }: any) => apiReq("PATCH", `/api/clients/${clientId}/expenses/${id}`, d), onSuccess: () => qc.invalidateQueries({ queryKey: key }) });
@@ -119,7 +138,7 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [kbIndex, setKbIndex] = useState(0);
-  const [form, setForm] = useState({ category: "Housing", description: "", monthlyAmount: "", isEssential: true, includeInRetirement: true, retirementAdjustmentPct: "100", notes: "" });
+  const [form, setForm] = useState({ owner: "joint", category: "Housing", description: "", monthlyAmount: "", isEssential: true, includeInRetirement: true, retirementAdjustmentPct: "100", notes: "" });
 
   // Global A key trigger
   useEffect(() => {
@@ -175,12 +194,12 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
   const biggestSaving = biggestCat ? biggestCat.total * 0.10 * 12 / 0.04 : 0;
 
   function resetForm() {
-    setForm({ category: "Housing", description: "", monthlyAmount: "", isEssential: true, includeInRetirement: true, retirementAdjustmentPct: "100", notes: "" });
+    setForm({ owner: defaultOwner, category: "Housing", description: "", monthlyAmount: "", isEssential: true, includeInRetirement: true, retirementAdjustmentPct: "100", notes: "" });
     setEditing(null); setShowForm(false);
   }
 
   function startEdit(e: Expense) {
-    setForm({ category: e.category, description: e.description || "", monthlyAmount: e.monthlyAmount, isEssential: e.isEssential, includeInRetirement: e.includeInRetirement, retirementAdjustmentPct: String(e.retirementAdjustmentPct || 100), notes: e.notes || "" });
+    setForm({ owner: e.owner || "joint", category: e.category, description: e.description || "", monthlyAmount: e.monthlyAmount, isEssential: e.isEssential, includeInRetirement: e.includeInRetirement, retirementAdjustmentPct: String(e.retirementAdjustmentPct || 100), notes: e.notes || "" });
     setEditing(e.id); setShowForm(true);
   }
 
@@ -190,7 +209,7 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
     else createExp.mutate(payload, { onSuccess: resetForm });
   }
 
-  if (expenses.length === 0) {
+  if (allExpenses.length === 0) {
     return (
       <div className="h-full flex flex-col bg-slate-50">
         <div className="px-6 py-4 border-b border-slate-200 bg-white flex items-center justify-between">
@@ -212,7 +231,7 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
             </button>
           </div>
         </div>
-        {showForm && <ExpenseForm form={form} setForm={setForm} editing={editing} onSubmit={handleSubmit} onClose={resetForm} creating={createExp.isPending} updating={updateExp.isPending} t={t} />}
+        {showForm && <ExpenseForm form={form} setForm={setForm} editing={editing} onSubmit={handleSubmit} onClose={resetForm} creating={createExp.isPending} updating={updateExp.isPending} t={t} ownerOptions={ownerOptions} />}
       </div>
     );
   }
@@ -235,6 +254,20 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
             <Plus className="w-3.5 h-3.5" /> Add
           </button>
         </div>
+      </div>
+
+      {/* WHO — household vs each person */}
+      <div className="px-6 py-2 border-b border-slate-200 bg-white flex items-center gap-2 flex-shrink-0" data-testid="expense-owner-tabs">
+        {[{ id: "all", label: "Combined" }, ...ownerOptions.filter(o => o.id !== "joint"), { id: "joint", label: "Household" }].map(o => {
+          const n = o.id === "all" ? allExpenses.length : allExpenses.filter(e => (e.owner ?? "joint") === o.id).length;
+          const tot = (o.id === "all" ? allExpenses : allExpenses.filter(e => (e.owner ?? "joint") === o.id)).reduce((a, e) => a + parseFloat(e.monthlyAmount || "0"), 0);
+          return (
+            <button key={o.id} type="button" onClick={() => { setView(o.id); setSelected(null); }} data-testid={`expense-view-${o.id}`}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${view === o.id ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`}>
+              {o.label} <span className={view === o.id ? "text-blue-100" : "text-slate-400"}>· {fmt(tot)} ({n})</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* MAIN GRID */}
@@ -346,6 +379,9 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
                     <div className="flex items-center gap-2 min-w-0">
                       <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${e.isEssential ? "bg-red-400" : "bg-blue-400"}`} title={e.isEssential ? t.cashFlow.essential2 : t.common.discretionary} />
                       <span className="text-sm text-slate-600 truncate">{e.description || selectedCat.cat}</span>
+                      {view === "all" && hasSpouse && (
+                        <span className="text-[10px] bg-slate-100 text-slate-500 px-1 py-0.5 rounded" data-testid={`expense-owner-badge-${e.id}`}>{ownerOptions.find(o => o.id === (e.owner ?? "joint"))?.label}</span>
+                      )}
                       {e.includeInRetirement && e.retirementAdjustmentPct !== 100 && (
                         <span className="text-[10px] bg-amber-50 text-amber-600 px-1 py-0.5 rounded">{e.retirementAdjustmentPct}% ret.</span>
                       )}
@@ -406,12 +442,12 @@ export function ExpensesTab({ clientId, addTrigger = 0, t = translations.en }: {
       </div>
 
       {/* Add/Edit form */}
-      {showForm && <ExpenseForm form={form} setForm={setForm} editing={editing} onSubmit={handleSubmit} onClose={resetForm} creating={createExp.isPending} updating={updateExp.isPending} t={t} />}
+      {showForm && <ExpenseForm form={form} setForm={setForm} editing={editing} onSubmit={handleSubmit} onClose={resetForm} creating={createExp.isPending} updating={updateExp.isPending} t={t} ownerOptions={ownerOptions} />}
     </div>
   );
 }
 
-function ExpenseForm({ form, setForm, editing, onSubmit, onClose, creating, updating, t = translations.en }: any) {
+function ExpenseForm({ form, setForm, editing, onSubmit, onClose, creating, updating, t = translations.en, ownerOptions = [] }: any) {
   return (
     <div className="fixed inset-0 z-[200] flex">
       <div className="flex-1 bg-black/40 backdrop-blur-sm" onClick={onClose} />
@@ -432,6 +468,12 @@ function ExpenseForm({ form, setForm, editing, onSubmit, onClose, creating, upda
               <label className="text-sm font-semibold block mb-1 text-slate-600">{t.cashFlow.monthlyAmountLbl}</label>
               <input type="number" min="0" step="10" value={form.monthlyAmount} onChange={(e: any) => setForm((f: any) => ({ ...f, monthlyAmount: e.target.value }))} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" placeholder="0" />
             </div>
+          </div>
+          <div>
+            <label className="text-sm font-semibold block mb-1 text-slate-600">Paid by / for</label>
+            <select value={form.owner ?? "joint"} onChange={(e: any) => setForm((f: any) => ({ ...f, owner: e.target.value }))} data-testid="select-expense-owner" className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+              {ownerOptions.map((o: any) => <option key={o.id} value={o.id}>{o.label}</option>)}
+            </select>
           </div>
           <div>
             <label className="text-sm font-semibold block mb-1 text-slate-600">Description <span className="font-normal text-slate-400">(optional)</span></label>

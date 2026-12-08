@@ -45,10 +45,10 @@ r.post("/clients/:id/pensions", async (req: any, res: Response) => {
 });
 
 r.patch("/pensions/:id", async (req: any, res: Response) => {
-  const [ex] = await db.select({ id: pensionPlans.id, clientId: pensionPlans.clientId })
-    .from(pensionPlans).where(eq(pensionPlans.id, +req.params.id));
+  const [ex] = await db.select().from(pensionPlans).where(eq(pensionPlans.id, +req.params.id));
   if (!ex || !await ownsClient(ex.clientId, req.userId!)) return res.status(404).json({ message: "Not found" });
-  const body = req.body;
+  // Partial updates (e.g. the retirement-age auto-sync) must not blank the fields they don't mention.
+  const body = { ...ex, ...req.body };
   const [u] = await db.update(pensionPlans).set({
     pensionType: body.pensionType,
     employerName: body.employerName || null,

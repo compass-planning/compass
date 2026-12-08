@@ -31,6 +31,7 @@ searchRouter.get("/api/search", isAuthenticated, async (req: any, res) => {
   const clientScope = companyId
     ? and(
         eq(clients.companyId, companyId),
+        eq(clients.clientType, "personal"),
         or(
           ilike(clients.firstName, term),
           ilike(clients.lastName, term),

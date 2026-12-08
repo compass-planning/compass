@@ -213,7 +213,7 @@ async function runKycReviewAlerts() {
            MAX(a.date) as last_activity
     FROM clients c
     LEFT JOIN activities a ON a.client_id = c.id
-    WHERE c.company_id IS NOT NULL
+    WHERE c.company_id IS NOT NULL AND c.client_type = 'personal'
     GROUP BY c.id, c.first_name, c.last_name, c.company_id, c.advisor_id
     HAVING MAX(a.date) < NOW() - INTERVAL '12 months'
        OR MAX(a.date) IS NULL

@@ -41,6 +41,7 @@ import {
   generateCode,
 } from "../services/emailService.js";
 import { logger } from "../logger.js";
+import { onLoginFailure, onLoginSuccess, onMfaFailure, onResetCodeFailure, isLocked, recordEvent, LOCKOUT_MINUTES } from "../lib/security.js";
 
 const r = Router();
 
@@ -192,11 +193,24 @@ r.post("/login", async (req: Request, res: Response) => {
     const hash   = u?.passwordHash ?? "$2b$12$invalidhashtopreventtiming";
     const valid  = await bcrypt.compare(password, hash);
 
-    if (!u || !valid) throw new AppError("Invalid email or password", 401);
+    if (u) {
+      const lockedUntil = await isLocked(u.email);
+      if (lockedUntil) {
+        await recordEvent("login_blocked_locked", req, { email: u.email });
+        const mins = Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 60000));
+        throw new AppError(`Too many failed sign-in attempts. This account is locked for another ${mins} minute${mins === 1 ? "" : "s"}.`, 423);
+      }
+    }
+    if (!u || !valid) {
+      const { locked } = await onLoginFailure(req, email, u ? { firstName: u.firstName } : null);
+      if (locked) throw new AppError(`Too many failed sign-in attempts. This account is locked for ${LOCKOUT_MINUTES} minutes.`, 423);
+      throw new AppError("Invalid email or password", 401);
+    }
     if (!u.emailVerifiedAt) throw new AppError("Please verify your email before signing in", 403);
 
     jur = (u.jurisdiction ?? "CA") as "CA" | "US";
     const acctType = ((u as any).accountType ?? "solo") as "solo" | "advisor";
+    void onLoginSuccess(req, { email: u.email, firstName: u.firstName });
 
     // If TOTP not yet set up, issue partial token and direct to setup
     if (!u.totpEnabledAt) {
@@ -302,13 +316,18 @@ r.post("/totp/verify", async (req: Request, res: Response) => {
   try {
     const { code } = z.object({ code: z.string().min(6).max(6) }).parse(req.body);
     const db       = getDb(jur);
-    const [u]      = await db.select({ totpSecret: users.totpSecret, accountType: (users as any).accountType })
+    const [u]      = await db.select({ totpSecret: users.totpSecret, accountType: (users as any).accountType, email: users.email, firstName: users.firstName })
       .from(users).where(eq(users.id, userId)).limit(1);
 
     if (!u?.totpSecret) return res.status(400).json({ message: "TOTP not configured" });
+    if (await isLocked(u.email)) return res.status(423).json({ message: "Too many failed attempts. This account is temporarily locked." });
 
     const valid = verifyTotpCode(u.totpSecret, code);
-    if (!valid) return res.status(400).json({ message: "Invalid code" });
+    if (!valid) {
+      const { locked } = await onMfaFailure(req, u.email, { firstName: u.firstName });
+      if (locked) return res.status(423).json({ message: `Too many failed attempts. This account is locked for ${LOCKOUT_MINUTES} minutes.` });
+      return res.status(400).json({ message: "Invalid code" });
+    }
 
     const acctTypeTv = ((u as any).accountType ?? "solo") as "solo" | "advisor";
     const { access, refresh } = issueTokens(userId, jur, true, acctTypeTv);
@@ -333,14 +352,19 @@ r.post("/totp/recover", async (req: Request, res: Response) => {
   try {
     const { code } = z.object({ code: z.string().min(1) }).parse(req.body);
     const db       = getDb(jur);
-    const [u]      = await db.select({ mfaRecoveryCodes: users.mfaRecoveryCodes, accountType: (users as any).accountType })
+    const [u]      = await db.select({ mfaRecoveryCodes: users.mfaRecoveryCodes, accountType: (users as any).accountType, email: users.email, firstName: users.firstName })
       .from(users).where(eq(users.id, userId)).limit(1);
 
     if (!u?.mfaRecoveryCodes) return res.status(400).json({ message: "No recovery codes found" });
+    if (await isLocked(u.email)) return res.status(423).json({ message: "Too many failed attempts. This account is temporarily locked." });
 
     const codes  = JSON.parse(u.mfaRecoveryCodes as string);
     const index  = await consumeRecoveryCode(code, codes);
-    if (index === -1) return res.status(400).json({ message: "Invalid recovery code" });
+    if (index === -1) {
+      const { locked } = await onMfaFailure(req, u.email, { firstName: u.firstName });
+      if (locked) return res.status(423).json({ message: `Too many failed attempts. This account is locked for ${LOCKOUT_MINUTES} minutes.` });
+      return res.status(400).json({ message: "Invalid recovery code" });
+    }
 
     // Mark code as used
     codes[index].used = true;
@@ -376,6 +400,7 @@ r.post("/forgot", async (req: Request, res: Response) => {
           resetCodeExpires: new Date(Date.now() + 15 * 60 * 1000),
         }).where(eq(users.id, u.id));
         await sendPasswordResetEmail(email, code, u.firstName);
+        void recordEvent("password_reset_requested", req, { email: email.toLowerCase() });
         break;
       }
     }
@@ -407,7 +432,15 @@ r.post("/reset-password", async (req: Request, res: Response) => {
     if (u.resetCodeExpires && new Date() > u.resetCodeExpires) throw new AppError("Reset code expired", 400);
 
     const valid = await bcrypt.compare(code, u.resetCode);
-    if (!valid) throw new AppError("Invalid reset code", 400);
+    if (!valid) {
+      // A 6-digit code can be guessed: after 5 wrong tries the code is thrown away and a new one must be requested.
+      const { invalidate } = await onResetCodeFailure(req, email);
+      if (invalidate) {
+        await (db.update(users) as any).set({ resetCode: null, resetCodeExpires: null }).where(eq(users.id, u.id));
+        throw new AppError("Too many wrong codes. Please request a new reset code.", 400);
+      }
+      throw new AppError("Invalid reset code", 400);
+    }
 
     const passwordHash = await bcrypt.hash(password, 12);
     await (db.update(users) as any).set({
@@ -416,6 +449,7 @@ r.post("/reset-password", async (req: Request, res: Response) => {
       resetCodeExpires: null,
       mustResetPassword: false,
     }).where(eq(users.id, u.id));
+    void recordEvent("password_reset_done", req, { email: email.toLowerCase() });
 
     res.json({ message: "Password reset successfully. You can now sign in." });
   } catch (e: any) {

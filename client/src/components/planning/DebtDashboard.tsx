@@ -37,21 +37,21 @@ function calcLifetimeInterest(balance: number, annualRate: number, monthlyPaymen
 
 const TYPE_LABEL: Record<string, string> = {
   // lowercase_underscore (debt entries)
-  mortgage: "Mortgage", heloc: "HELOC", car_loan: "Car Loan",
+  mortgage: "Mortgage", heloc: "HELOC", car_loan: "Car Loan", car_lease: "Car Lease", personal_loan: "Personal Loan",
   credit_card: "Credit Card", student_loan: "Student Loan",
   line_of_credit: "Line of Credit", other: "Other",
   // Title Case (from liabilities/net worth)
-  "Mortgage": "Mortgage", "Car Loan": "Car Loan", "Credit Card": "Credit Card",
+  "Mortgage": "Mortgage", "Car Loan": "Car Loan", "Car Lease": "Car Lease", "Personal Loan": "Personal Loan", "Credit Card": "Credit Card",
   "HELOC": "HELOC", "Student Loan": "Student Loan", "Line of Credit": "Line of Credit",
 };
 
 const TYPE_COLOR: Record<string, string> = {
   // lowercase_underscore
-  mortgage: "#6366f1", heloc: "#f59e0b", car_loan: "#10b981",
+  mortgage: "#6366f1", heloc: "#f59e0b", car_loan: "#10b981", car_lease: "#14b8a6", personal_loan: "#ec4899",
   credit_card: "#ef4444", student_loan: "#8b5cf6",
   line_of_credit: "#06b6d4", other: "#f97316",
   // Title Case
-  "Mortgage": "#6366f1", "Car Loan": "#10b981", "Credit Card": "#ef4444",
+  "Mortgage": "#6366f1", "Car Loan": "#10b981", "Car Lease": "#14b8a6", "Personal Loan": "#ec4899", "Credit Card": "#ef4444",
   "HELOC": "#f59e0b", "Student Loan": "#8b5cf6",
   "Line of Credit": "#06b6d4", "Other": "#f97316",
 };

@@ -3,8 +3,7 @@ import {
   Shield, Receipt, Brain, TrendingUp,
   UserCheck, FileText, Target, Sparkles, UserCog,
   CreditCard, Globe, GraduationCap, Building2,
-  ChevronRight, Settings
-} from "lucide-react";
+  ChevronRight, Settings, Wallet, Gauge } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useLocale } from "../hooks/useLocale";
 import { CompassLogo } from "./CompassLogo";
@@ -12,9 +11,9 @@ import { CompassLogo } from "./CompassLogo";
 export type Tab =
   | "agents"
   | "clients" | "overview" | "dashboard"
-  | "networth" | "goals" | "debt"
+  | "networth" | "income" | "goals" | "debt"
   | "retirementhub" | "protection"
-  | "expenses"
+  | "expenses" | "budget" | "investorprofile"
   | "taxestate" | "ai"
   | "documents" | "fp" | "profile";
 
@@ -24,6 +23,8 @@ interface Props {
   clientName?: string;
   role?: string;
   level?: string;
+  /** Compass Solo: single household — no client list / agents / documents */
+  solo?: boolean;
 }
 
 // ── Tab groups ────────────────────────────────────────────────────────────────
@@ -51,11 +52,14 @@ function useTabGroups(t: any) {
       label: t("nav.financialPlanning"),
       tabs: [
         { key: "networth",      label: t("nav.netWorth"),    icon: Scale },
+        { key: "income",        label: "Income Sources",     icon: TrendingUp },
         { key: "goals",         label: t("nav.goals"),       icon: Target },
         { key: "debt",          label: t("nav.debt"),        icon: CreditCard },
         { key: "retirementhub", label: t("nav.retirement"),  icon: PiggyBank },
         { key: "protection",    label: t("nav.insurance"),   icon: Shield },
         { key: "expenses",      label: t("nav.cashFlow"),    icon: Receipt },
+        { key: "budget",        label: "Budget",             icon: Wallet },
+        { key: "investorprofile", label: "Investor Profile", icon: Gauge },
         { key: "taxestate",     label: t("nav.tax"),         icon: Building2 },
       ]
     },
@@ -73,12 +77,12 @@ function useTabGroups(t: any) {
 
 const STANDARD_TABS: Tab[] = ["clients", "networth", "protection", "documents"];
 const PLAN_TABS: Tab[] = [
-  "overview", "profile", "dashboard", "networth", "goals", "debt", "retirementhub", "protection",
-  "expenses", "taxestate", "ai", "documents", "fp"
+  "overview", "profile", "dashboard", "networth", "income", "goals", "debt", "retirementhub", "protection",
+  "expenses", "budget", "investorprofile", "taxestate", "ai", "documents", "fp"
 ];
 const NO_CLIENT_TABS: Tab[] = ["clients", "agents"];
 
-export function Sidebar({ activeTab, onTab, clientName, role, level }: Props) {
+export function Sidebar({ activeTab, onTab, clientName, role, level, solo = false }: Props) {
   const { t, locale, setLocale, isForced } = useLocale();
   const groups = useTabGroups(t);
   const isGA = role === "ga";
@@ -106,6 +110,7 @@ export function Sidebar({ activeTab, onTab, clientName, role, level }: Props) {
         {groups.map(group => {
           const visibleTabs = group.tabs.filter(tab => {
             if ((tab as any).gaOnly && !isGA) return false;
+            if (solo && (group.group === "agency" || tab.key === "documents")) return false;
             if (isStandard && !STANDARD_TABS.includes(tab.key as Tab)) return false;
             return true;
           });

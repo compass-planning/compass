@@ -1733,15 +1733,17 @@ router.post("/api/clients/:clientId/debt-entries", isAuthenticated, async (req: 
     try {
       const clientId = Number(req.params.clientId);
       if (!(await verifyClientOwnership(req, res, clientId))) return;
-      const { name, category, type, balance, interestRate, minimumPayment, term, priority, notes, payoffStrategy } = req.body;
+      const { name, category, type, balance, interestRate, minimumPayment, term, priority, notes, payoffStrategy, institution, creditLimit } = req.body;
       const entry = await storage.createDebtEntry({
         clientId, name, category: category || type || "other",
         balance: String(balance || "0"), interestRate: String(interestRate || "0"),
         minimumPayment: String(minimumPayment || "0"),
         term: term || null, priority: Number(priority || 0), notes: notes || null,
         ...(payoffStrategy ? { payoffStrategy } : {}),
+        ...(institution ? { institution: String(institution).slice(0, 200) } : {}),
+        ...(Number(creditLimit) > 0 ? { creditLimit: String(Number(creditLimit)) } : {}),
       } as any);
-      // Credit cards are also a Net Worth liability
+      // Credit cards and lines of credit are also a Net Worth liability
       await mirrorDebtCardToNw(entry as any);
       res.status(201).json(entry);
     } catch (err) {
@@ -1757,7 +1759,7 @@ router.put("/api/debt-entries/:id", isAuthenticated, async (req: any, res) => {
     if (!(await verifyFpRecordOwnership(req, res, debtEntries, id))) return;
     // Whitelist: the body may never move an entry to another client or forge the Net Worth link
     const updates: Record<string, any> = {};
-    for (const k of ["name", "category", "balance", "interestRate", "minimumPayment", "term", "priority", "notes", "payoffStrategy"]) {
+    for (const k of ["name", "category", "balance", "interestRate", "minimumPayment", "term", "priority", "notes", "payoffStrategy", "institution", "creditLimit"]) {
       if (req.body[k] !== undefined) updates[k] = req.body[k];
     }
     const updated = await storage.updateDebtEntry(id, updates as any);

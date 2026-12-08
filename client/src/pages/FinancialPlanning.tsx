@@ -4,6 +4,8 @@ import { translations, type T } from "../i18n/translations";
 import { TranscriptRecorderTrigger } from "../components/MeetingRecorder";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { AiAutoStatus } from "@/components/AiAutoStatus";
+import { RespPlanDialog } from "@/components/RespPlanDialog";
 import React, { useState, useMemo, useEffect, useRef, Component, type ReactNode, useContext } from "react";
 import { PieChart, Pie, Cell, Tooltip } from "recharts";
 import { InlineEdit } from "@/components/ui/InlineEdit";
@@ -178,7 +180,7 @@ function OverviewTab({ clientId, onTabChange }: { clientId: number; onTabChange?
 // ── Net Worth Tab ─────────────────────────────────────────────────────────────
 
 const NW_CAT_COLORS: Record<string, string> = {
-  "Liquid Assets": "#3b82f6", "Registered Investments (RRSP/TFSA)": "#10b981",
+  "Liquid Assets": "#3b82f6", "Registered Investments (RRSP/TFSA)": "#10b981", "Registered Investments (US: 401(k)/IRA/HSA)": "#14b8a6", "529 Plan (US)": "#6366f1",
   "Non-Registered Investments": "#8b5cf6", "Real Estate": "#f59e0b",
   "Business Assets": "#ef4444", "Personal Property": "#06b6d4", "Other": "#94a3b8",
   "Mortgages": "#dc2626", "Car Loans": "#f97316", "Student Loans": "#a78bfa",
@@ -268,7 +270,7 @@ export function NetWorthTab({ clientId }: { clientId: number }) {
   const [presetCat, setPresetCat] = useState("");
   const [form, setForm] = useState({ category: "", name: "", value: "" });
 
-  const assetCats = ["Liquid Assets", "Registered Investments (RRSP/TFSA)", t.netWorth.nonRegInvestments, "Real Estate", "Business Assets", "Personal Property", t.common.other];
+  const assetCats = ["Liquid Assets", "Registered Investments (RRSP/TFSA)", "Registered Investments (US: 401(k)/IRA/HSA)", "529 Plan (US)", t.netWorth.nonRegInvestments, "Real Estate", "Business Assets", "Personal Property", t.common.other];
   const liabilityCats = ["Mortgages", "Car Loans", "Student Loans", "Credit Cards", "Lines of Credit", "Business Loans", "Other Liabilities"];
 
   const assets      = entries.filter(e => e.type === "asset");
@@ -584,7 +586,7 @@ export function InsuranceTab({ clientId, planId, client }: { clientId: number; p
 
 function buildDefaultFromNW() {
   const sum = (type: string, category: string, owner?: string) =>
-    nwEntries.filter((e: any) => e.type === type && e.category === category && (!owner || e.owner === owner))
+    nwEntries.filter((e: any) => e.type === type && (category === "RRSP" ? ["RRSP","LIRA","RRIF","LIF"].includes(e.category) : e.category === category) && (!owner || e.owner === owner))
              .reduce((s: number, e: any) => s + parseFloat(e.value || "0"), 0);
   const policySum = (insured: string) =>
     policies.filter((p: any) => p.insured === insured && ["Life","Term Life","Whole Life","Universal Life"].includes(p.type))
@@ -970,20 +972,20 @@ function buildDefaultFromNW() {
 
 // ── RESP Tab ──────────────────────────────────────────────────────────────────
 
-function RESPTab({ clientId, planId }: { clientId: number; planId: number | null }) {
+function RESPTab({ clientId, planId, client }: { clientId: number; planId: number | null; client?: any }) {
   const t = translations[useLocale().locale as "en"|"fr"] ?? translations.en;
+  const isFr = false;
   const { data: savings = [] } = useEducationSavings(clientId);
   const { data: simResults = [] } = useSimulationResults(planId);
-  const createSaving = useCreateEducationSaving();
   const deleteSaving = useDeleteEducationSaving(clientId);
+  const queryClient = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
-  const [form, setForm] = useState({ childName: "", childAge: "", targetAge: "18", currentBalance: "0", monthlyContribution: "0", expectedReturn: "5", estimatedCost: "80000", accountType: "RESP", notes: "" });
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    createSaving.mutate({ clientId, data: { childName: form.childName, childAge: parseInt(form.childAge), targetAge: parseInt(form.targetAge), currentBalance: form.currentBalance, monthlyContribution: form.monthlyContribution, expectedReturn: form.expectedReturn, estimatedCost: form.estimatedCost, accountType: form.accountType, notes: form.notes || undefined } },
-      { onSuccess: () => { setShowAdd(false); setForm({ childName: "", childAge: "", targetAge: "18", currentBalance: "0", monthlyContribution: "0", expectedReturn: "5", estimatedCost: "80000", accountType: "RESP", notes: "" }); } });
-  };
+  // Beneficiary names come from the client's children; fetch the client when the caller didn't pass it in.
+  const [fetchedClient, setFetchedClient] = useState<any>(null);
+  useEffect(() => {
+    if (client) return;
+    api.get<any>(`/api/clients/${clientId}`).then(setFetchedClient).catch(() => {});
+  }, [clientId, client]);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -995,17 +997,26 @@ function RESPTab({ clientId, planId }: { clientId: number; planId: number | null
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {(savings as any[]).map(s => {
-          const yearsLeft = Math.max(0, s.targetAge - s.childAge);
-          const bal = parseFloat(s.currentBalance);
-          const monthly = parseFloat(s.monthlyContribution);
-          const rate = parseFloat(s.expectedReturn) / 100 / 12;
+          const dobAge = (() => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s.childDob || ""); if (!m) return null; const n = new Date(); let a = n.getFullYear() - +m[1]; if (n.getMonth() + 1 < +m[2] || (n.getMonth() + 1 === +m[2] && n.getDate() < +m[3])) a--; return a; })();
+          const childAge = dobAge ?? s.childAge ?? 0;
+          const targetAge = s.targetAge ?? 18;
+          const yearsLeft = Math.max(0, targetAge - childAge);
+          const bal = parseFloat(s.currentBalance ?? s.currentRespBalance ?? "0") || 0;
+          const monthly = parseFloat(s.monthlyContribution ?? "0") || (parseFloat(s.annualContribution ?? "0") || 0) / 12;
+          const rate = (parseFloat(s.expectedReturn ?? "5") || 0) / 100 / 12;
           const months = yearsLeft * 12;
-          const projected = months > 0 ? bal * Math.pow(1 + rate, months) + monthly * ((Math.pow(1 + rate, months) - 1) / rate) : bal;
-          const gap = parseFloat(s.estimatedCost) - projected;
+          const growth = Math.pow(1 + rate, months);
+          const projected = months > 0 ? bal * growth + monthly * (rate > 0 ? (growth - 1) / rate : months) : bal;
+          const gap = (parseFloat(s.estimatedCost ?? s.targetAmount ?? "0") || 0) - projected;
           return (
             <div key={s.id} className="border border-border rounded-2xl p-6" data-testid={`card-fp-resp-${s.id}`}>
               <div className="flex justify-between items-start">
-                <div><h3 className="text-lg font-bold">{s.childName}</h3><p className="text-sm text-muted-foreground">Age {s.childAge} | {s.accountType} | Target: Age {s.targetAge}</p></div>
+                <div>
+                  <h3 className="text-lg font-bold">{s.childName}</h3>
+                  <p className="text-sm text-muted-foreground">Age {childAge} | {s.accountType} | Target: Age {targetAge}</p>
+                  <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-violet-50 text-violet-700" data-testid={`badge-resp-plantype-${s.id}`}>{s.planType === "family" ? (isFr ? "Régime familial" : "Family plan") : (isFr ? "Régime individuel" : "Individual plan")}</span>
+                  <span className="inline-block mt-1 ml-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-gray-100 text-gray-700" data-testid={`badge-resp-owner-${s.id}`}>{isFr ? "Propriétaire : " : "Owner: "}{(s.planOwner === "spouse" ? (client ?? fetchedClient)?.spouseFirstName : (client ?? fetchedClient)?.firstName) || (s.planOwner === "spouse" ? "Spouse" : "Primary")}</span>
+                </div>
                 <button onClick={() => { if (confirm(t.common.deleteConfirm)) deleteSaving.mutate(s.id); }} data-testid={`button-fp-del-resp-${s.id}`} className="p-2 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4 text-red-400" /></button>
               </div>
               <div className="grid grid-cols-2 gap-4 mt-4">
@@ -1023,32 +1034,9 @@ function RESPTab({ clientId, planId }: { clientId: number; planId: number | null
       <ModuleScenarioPreview planId={planId} module="education" />
       <RespFundingGauge results={simResults} savings={savings as any[]} />
       {showAdd && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
-            <h2 className="text-2xl font-display font-bold mb-6">Add Education Savings Plan</h2>
-            <form onSubmit={handleSubmit} className="space-y-4" data-testid="form-fp-resp">
-              <div className="grid grid-cols-2 gap-4">
-                <div><label className="text-sm font-semibold">Child Name</label><input required value={form.childName} onChange={e => setForm({ ...form, childName: e.target.value })} data-testid="input-fp-resp-name" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-                <div><label className="text-sm font-semibold">Account Type</label><select value={form.accountType} onChange={e => setForm({ ...form, accountType: e.target.value })} data-testid="select-fp-resp-type" className="w-full px-3 py-2 rounded-xl border mt-1"><option value="RESP">RESP</option><option value="RDSP">RDSP</option><option value="Other">{t.common.other}</option></select></div>
-              </div>
-              <div className="grid grid-cols-3 gap-4">
-                <div><label className="text-sm font-semibold">Current Age</label><input type="number" required value={form.childAge} onChange={e => setForm({ ...form, childAge: e.target.value })} data-testid="input-fp-resp-age" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-                <div><label className="text-sm font-semibold">Target Age</label><input type="number" required value={form.targetAge} onChange={e => setForm({ ...form, targetAge: e.target.value })} data-testid="input-fp-resp-target" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-                <div><label className="text-sm font-semibold">Return (%)</label><input type="number" step="0.1" required value={form.expectedReturn} onChange={e => setForm({ ...form, expectedReturn: e.target.value })} data-testid="input-fp-resp-return" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-              </div>
-              <div className="grid grid-cols-3 gap-4">
-                <div><label className="text-sm font-semibold">Balance ($)</label><input type="number" required value={form.currentBalance} onChange={e => setForm({ ...form, currentBalance: e.target.value })} data-testid="input-fp-resp-balance" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-                <div><label className="text-sm font-semibold">Monthly ($)</label><input type="number" required value={form.monthlyContribution} onChange={e => setForm({ ...form, monthlyContribution: e.target.value })} data-testid="input-fp-resp-monthly" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-                <div><label className="text-sm font-semibold">Est. Cost ($)</label><input type="number" required value={form.estimatedCost} onChange={e => setForm({ ...form, estimatedCost: e.target.value })} data-testid="input-fp-resp-cost" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
-              </div>
-              <div><label className="text-sm font-semibold">{t.common.notes}</label><textarea value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} data-testid="input-fp-resp-notes" className="w-full px-3 py-2 rounded-xl border mt-1 min-h-[80px]" /></div>
-              <div className="pt-4 flex justify-end space-x-3">
-                <button type="button" onClick={() => setShowAdd(false)} className="px-6 py-3 rounded-xl font-semibold text-muted-foreground hover:bg-muted">{t.common.cancel}</button>
-                <button type="submit" disabled={createSaving.isPending} data-testid="button-fp-submit-resp" className="px-6 py-3 rounded-xl font-semibold bg-primary text-primary-foreground">{createSaving.isPending ? t.common.adding : t.plan.addPlan}</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <RespPlanDialog clientId={clientId} client={client ?? fetchedClient} apiBase="/api" isFr={isFr}
+          onClose={() => setShowAdd(false)}
+          onSaved={() => queryClient.invalidateQueries({ queryKey: ["/api/clients/:clientId/education-savings", clientId] })} />
       )}
     </div>
   );
@@ -1062,15 +1050,15 @@ function DebtTab({ clientId, planId }: { clientId: number; planId: number | null
   const createDebt = useCreateDebtEntry();
   const deleteDebt = useDeleteDebtEntry(clientId);
   const [showAdd, setShowAdd] = useState(false);
-  const [form, setForm] = useState({ name: "", category: "Credit Card", balance: "", interestRate: "", minimumPayment: "", term: "", notes: "" });
-  const categories = ["Mortgage", "Car Loan", "Student Loan", "Credit Card", "Personal Loan", "Line of Credit", t.common.other];
+  const [form, setForm] = useState({ name: "", category: "Credit Card", balance: "", interestRate: "", minimumPayment: "", term: "", notes: "", institution: "", creditLimit: "" });
+  const categories = ["Mortgage", "Car Loan", "Car Lease", "Student Loan", "Credit Card", "Personal Loan", "Line of Credit", t.common.other];
   const totalDebt = (debts as any[]).reduce((s, d) => s + parseFloat(d.balance || "0"), 0);
   const avgRate = debts.length > 0 ? (debts as any[]).reduce((s, d) => s + parseFloat(d.interestRate || "0"), 0) / debts.length : 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    createDebt.mutate({ clientId, data: { name: form.name, category: form.category, balance: form.balance, interestRate: form.interestRate, minimumPayment: form.minimumPayment || "0", term: form.term || undefined, notes: form.notes || undefined } },
-      { onSuccess: () => { setShowAdd(false); setForm({ name: "", category: "Credit Card", balance: "", interestRate: "", minimumPayment: "", term: "", notes: "" }); } });
+    createDebt.mutate({ clientId, data: { name: form.name, category: form.category, balance: form.balance, interestRate: form.interestRate, minimumPayment: form.minimumPayment || "0", term: form.term || undefined, notes: form.notes || undefined, ...(form.category === "Line of Credit" ? { institution: form.institution.trim() || undefined, creditLimit: form.creditLimit || undefined } : {}) } },
+      { onSuccess: () => { setShowAdd(false); setForm({ name: "", category: "Credit Card", balance: "", interestRate: "", minimumPayment: "", term: "", notes: "", institution: "", creditLimit: "" }); } });
   };
 
   return (
@@ -1099,7 +1087,13 @@ function DebtTab({ clientId, planId }: { clientId: number; planId: number | null
           <tbody>
             {(debts as any[]).map(d => (
               <tr key={d.id} className="border-t hover:bg-muted/30" data-testid={`row-fp-debt-${d.id}`}>
-                <td className="px-4 py-3 font-medium">{d.name}</td>
+                <td className="px-4 py-3 font-medium">{d.name}
+                  {(d.institution || parseFloat(d.creditLimit) > 0) && (
+                    <div className="text-[11px] font-normal text-muted-foreground" data-testid={`text-fp-debt-loc-${d.id}`}>
+                      {d.institution}{d.institution && parseFloat(d.creditLimit) > 0 ? " · " : ""}{parseFloat(d.creditLimit) > 0 ? `Limit ${fmt$(parseFloat(d.creditLimit))}` : ""}
+                    </div>
+                  )}
+                </td>
                 <td className="px-4 py-3 text-muted-foreground">{d.category}</td>
                 <td className="px-4 py-3 text-right font-semibold text-red-600">{fmt$(parseFloat(d.balance))}</td>
                 <td className="px-4 py-3 text-right">{parseFloat(d.interestRate).toFixed(1)}%</td>
@@ -1122,6 +1116,12 @@ function DebtTab({ clientId, planId }: { clientId: number; planId: number | null
             <form onSubmit={handleSubmit} className="space-y-4" data-testid="form-fp-debt">
               <div><label className="text-sm font-semibold">{t.common.name}</label><input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} data-testid="input-fp-debt-name" className="w-full px-3 py-2 rounded-xl border mt-1" placeholder="e.g. TD Visa" /></div>
               <div><label className="text-sm font-semibold">{t.common.category}</label><select value={form.category} onChange={e => setForm({ ...form, category: e.target.value as any })} data-testid="select-fp-debt-cat" className="w-full px-3 py-2 rounded-xl border mt-1">{categories.map(c => <option key={c} value={c}>{c}</option>)}</select></div>
+              {form.category === "Line of Credit" && (
+                <div className="grid grid-cols-2 gap-4">
+                  <div><label className="text-sm font-semibold">Institution name</label><input value={form.institution} onChange={e => setForm({ ...form, institution: e.target.value })} data-testid="input-fp-debt-institution" className="w-full px-3 py-2 rounded-xl border mt-1" placeholder="e.g. TD Canada Trust" /></div>
+                  <div><label className="text-sm font-semibold">Credit limit ($)</label><input type="number" step="0.01" value={form.creditLimit} onChange={e => setForm({ ...form, creditLimit: e.target.value })} data-testid="input-fp-debt-limit" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-4">
                 <div><label className="text-sm font-semibold">Balance ($)</label><input type="number" step="0.01" required value={form.balance} onChange={e => setForm({ ...form, balance: e.target.value })} data-testid="input-fp-debt-balance" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
                 <div><label className="text-sm font-semibold">Rate (%)</label><input type="number" step="0.01" required value={form.interestRate} onChange={e => setForm({ ...form, interestRate: e.target.value })} data-testid="input-fp-debt-rate" className="w-full px-3 py-2 rounded-xl border mt-1" /></div>
@@ -1769,13 +1769,13 @@ function AdjustPanel({ open, onClose, form, setForm, t = translations.en }: { op
   );
 }
 
-function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = "primary", primaryLabel = "Primary", spouseLabel = "Spouse", t = translations.en }: {
-  clientId: number; prefillPrimary?: any; prefillSpouse?: any;
+function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, prefillBoth, person = "primary", primaryLabel = "Primary", spouseLabel = "Spouse", t = translations.en }: {
+  clientId: number; prefillPrimary?: any; prefillSpouse?: any; prefillBoth?: any;
   person?: string; primaryLabel?: string; spouseLabel?: string; t?: T;
 }) {
   const owner = person === "spouse" ? "spouse" : person === "both" ? "joint" : "primary";
   const personLabel = person === "spouse" ? spouseLabel : person === "both" ? t.common.combined : primaryLabel;
-  const activePrefill = person === "spouse" ? prefillSpouse : prefillPrimary;
+  const activePrefill = person === "spouse" ? prefillSpouse : person === "both" ? (prefillBoth ?? prefillPrimary) : prefillPrimary;
   const [analyses, setAnalyses] = useState<any[]>([]);
   const [loading, setLoading]   = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -1793,7 +1793,44 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
     tfsaContributionRoom: "0", tfsaAnnualContribution: "0", nonRegBalance: "0",
     nonRegAcb: "0", nonRegAnnualContrib: "0", portfolioYield: "0.06",
     desiredRetirementIncome: "0", pensionIncome: "0", cppStartAge: "65", oasStartAge: "65",
+    selectedAccountIds: [] as number[],
+    acctAmounts: {} as Record<string, string>, extraRrsp: "0", extraTfsa: "0", extraNonReg: "0",
   });
+  const [nwAll, setNwAll] = useState<any[]>([]);
+  useEffect(() => {
+    api.get<any[]>(`/api/clients/${clientId}/net-worth`).then(r => setNwAll(Array.isArray(r) ? r : [])).catch(() => setNwAll([]));
+  }, [clientId]);
+  const bucketOf = (c: string): "rrsp" | "tfsa" | "nonreg" | null =>
+    ["RRSP", "LIRA", "RRIF", "LIF", "401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"].includes(c) ? "rrsp"
+    : ["TFSA", "Roth IRA", "Roth 401(k)"].includes(c) ? "tfsa"
+    : ["Non-Registered", "Brokerage (Taxable)"].includes(c) ? "nonreg" : null;
+  const isUsCat = (c: string) => ["401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA", "Roth IRA", "Roth 401(k)", "Brokerage (Taxable)"].includes(c);
+  // US accounts are used exactly as entered — any currency conversion is done in Net Worth
+  const cadVal = (e: any) => Number(e.value || 0);
+  const ownerAccounts = nwAll.filter((e: any) => e.type === "asset" && bucketOf(e.category) &&
+    (owner === "joint" || (e.owner ?? "primary").toLowerCase() === owner || (e.owner ?? "").toLowerCase() === "joint"));
+  const hasAccounts = ownerAccounts.length > 0;
+  // Amount used for an account: the advisor's override if typed, else the Net Worth value (converted to CAD)
+  const amtOf = (a: any, f: any) => {
+    const v = f?.acctAmounts?.[a.id];
+    return v !== undefined && v !== "" ? Number(v) || 0 : cadVal(a);
+  };
+  const totalsFor = (ids: number[], f: any = {}) => {
+    const s = { rrsp: Number(f.extraRrsp || 0), tfsa: Number(f.extraTfsa || 0), nonreg: Number(f.extraNonReg || 0) };
+    ownerAccounts.filter((a: any) => ids.includes(a.id)).forEach((a: any) => { s[bucketOf(a.category)!] += amtOf(a, f); });
+    return { rrspBalance: String(Math.round(s.rrsp)), tfsaBalance: String(Math.round(s.tfsa)), nonRegBalance: String(Math.round(s.nonreg)) };
+  };
+  // Apply a change to the form and recompute the three balances the projection uses
+  const patchForm = (patch: any) => setForm((f: any) => {
+    const m = { ...f, ...patch };
+    return { ...m, ...totalsFor(m.selectedAccountIds ?? [], m) };
+  });
+  const toggleAcct = (id: number) => setForm((f: any) => {
+    const cur: number[] = f.selectedAccountIds ?? [];
+    const ids = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id];
+    return { ...f, selectedAccountIds: ids, ...totalsFor(ids, f) };
+  });
+
 
   const load = async () => {
     setLoading(true);
@@ -1809,6 +1846,8 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
   const openNew = () => {
     setEditingId(null);
     const pf = activePrefill;
+    const ids = ownerAccounts.map((a: any) => a.id);
+    const tot = ids.length ? totalsFor(ids) : null;
     setForm({
       label: `Tax Projection ${new Date().getFullYear()} — ${personLabel}`,
       currentAge: pf?.currentAge ?? "40", retirementAge: pf?.retirementAge ?? "65",
@@ -1822,14 +1861,77 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
       nonRegBalance: pf?.nonRegBalance ?? "0", nonRegAcb: "0", nonRegAnnualContrib: "0",
       portfolioYield: "0.06", desiredRetirementIncome: pf?.desiredRetirementIncome ?? "0",
       pensionIncome: "0", cppStartAge: pf?.cppStartAge ?? "65", oasStartAge: pf?.oasStartAge ?? "65",
+      selectedAccountIds: ids, acctAmounts: {}, extraRrsp: "0", extraTfsa: "0", extraNonReg: "0", ...(tot ?? {}),
     });
     setShowForm(true);
   };
 
   const openEdit = (a: any) => {
     setEditingId(a.id);
-    setForm({ label: a.label ?? "", ...a.inputData });
+    setForm({ label: a.label ?? "", ...a.inputData, selectedAccountIds: a.inputData?.selectedAccountIds ?? [], acctAmounts: a.inputData?.acctAmounts ?? {}, extraRrsp: a.inputData?.extraRrsp ?? "0", extraTfsa: a.inputData?.extraTfsa ?? "0", extraNonReg: a.inputData?.extraNonReg ?? "0" });
     setShowForm(true);
+  };
+
+  // Combined (both spouses): the tax engine models one person, so run each spouse separately and add the years together
+  const runProjection = async (url: string, input: Record<string, unknown>): Promise<any> => {
+    if (person !== "both" || !prefillPrimary || !prefillSpouse) return api.post<any>(url, input);
+    const f: any = form;
+    const sharePrimary = (pk: string) => {
+      const a = Number(prefillPrimary[pk] || 0), b = Number(prefillSpouse[pk] || 0);
+      return a + b > 0 ? a / (a + b) : 0.5;
+    };
+    const weight = (a: any, who: "primary" | "spouse") => {
+      const o = (a.owner ?? "primary").toLowerCase();
+      return o === "joint" ? 0.5 : o === who ? 1 : 0;
+    };
+    const balances = (who: "primary" | "spouse") => {
+      if (!hasAccounts) return { rrspBalance: Number(f.rrspBalance || 0) / 2, tfsaBalance: Number(f.tfsaBalance || 0) / 2, nonRegBalance: Number(f.nonRegBalance || 0) / 2 };
+      const s = { rrsp: Number(f.extraRrsp || 0) / 2, tfsa: Number(f.extraTfsa || 0) / 2, nonreg: Number(f.extraNonReg || 0) / 2 };
+      ownerAccounts.filter((a: any) => (f.selectedAccountIds ?? []).includes(a.id)).forEach((a: any) => { s[bucketOf(a.category)!] += amtOf(a, f) * weight(a, who); });
+      return { rrspBalance: s.rrsp, tfsaBalance: s.tfsa, nonRegBalance: s.nonreg };
+    };
+    const mk = (who: "primary" | "spouse") => {
+      const isP = who === "primary";
+      const pf = isP ? prefillPrimary : prefillSpouse;
+      const sh = (pk: string) => (isP ? sharePrimary(pk) : 1 - sharePrimary(pk));
+      return {
+        ...input,
+        ...(isP ? {} : { currentAge: Number(pf.currentAge), retirementAge: Number(pf.retirementAge), cppStartAge: Number(pf.cppStartAge), oasStartAge: Number(pf.oasStartAge) }),
+        employmentIncome: Number(f.employmentIncome || 0) * sh("employmentIncome"),
+        pensionIncome: Number(f.pensionIncome || 0) * sh("employmentIncome"),
+        desiredRetirementIncome: Number(f.desiredRetirementIncome || 0) * sh("desiredRetirementIncome"),
+        rrspAnnualContribution: Number(f.rrspAnnualContribution || 0) * sh("rrspAnnualContribution"),
+        tfsaAnnualContribution: Number(f.tfsaAnnualContribution || 0) * sh("annualTfsaContribution"),
+        ...balances(who),
+      };
+    };
+    const [rp, rs] = await Promise.all([api.post<any>(url, mk("primary")), api.post<any>(url, mk("spouse"))]);
+    const byYear = new Map<number, any>();
+    const addRows = (rows: any[]) => (rows ?? []).forEach((r: any) => {
+      const cur = byYear.get(r.year);
+      if (!cur) { byYear.set(r.year, { ...r }); return; }
+      const out: any = { ...cur };
+      Object.keys(r).forEach(k => {
+        if (typeof r[k] === "number" && !["year", "age", "effectiveRate", "marginalRate"].includes(k)) out[k] = (Number(cur[k]) || 0) + r[k];
+      });
+      out.marginalRate = Math.max(cur.marginalRate || 0, r.marginalRate || 0);
+      byYear.set(r.year, out);
+    });
+    addRows(rp.projections); addRows(rs.projections);
+    const projections = [...byYear.values()].sort((a, b) => a.year - b.year)
+      .map((r: any) => ({ ...r, effectiveRate: r.totalGrossIncome > 0 ? r.totalTax / r.totalGrossIncome : 0 }));
+    const totalLifetimeTax = projections.reduce((s: number, p: any) => s + (p.totalTax || 0), 0);
+    const totalGrossIncome = projections.reduce((s: number, p: any) => s + (p.totalGrossIncome || 0), 0);
+    return {
+      projections,
+      combined: true,
+      summary: {
+        totalLifetimeTax,
+        averageEffectiveRate: totalGrossIncome > 0 ? totalLifetimeTax / totalGrossIncome : 0,
+        projectedFinalWealth: projections[projections.length - 1]?.totalWealth || 0,
+        successProbability: projections.every((p: any) => (p.totalWealth || 0) > 0) ? 0.85 : 0.45,
+      },
+    };
   };
 
   const save = async () => {
@@ -1837,10 +1939,10 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
     try {
       const input: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(form)) {
-        if (k === "label") continue;
+        if (k === "label" || k === "selectedAccountIds" || k === "acctAmounts") continue;
         input[k] = isNaN(Number(v)) ? v : Number(v);
       }
-      const result = await api.post(`/api/tax/${clientId}/projection`, input);
+      const result = await runProjection(`/api/tax/${clientId}/projection`, input);
       const payload = { type: "projection", owner, label: form.label, inputData: form, resultData: result };
       if (editingId) await api.patch(`/api/tax/tax-analyses/${editingId}`, payload);
       else await api.post(`/api/tax/client/${clientId}/analyses`, payload);
@@ -1884,12 +1986,12 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
 
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between p-5 border-b border-gray-100">
               <h3 className="text-lg font-bold text-gray-900">{editingId ? t.common.edit : t.goals.newGoal} Scenario — {personLabel}</h3>
               <button onClick={() => setShowForm(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div>
                 <label className="text-xs font-semibold text-gray-500 block mb-1">{t.taxEstate.scenarioName}</label>
                 <input value={form.label} onChange={e => setForm((f: any) => ({ ...f, label: e.target.value }))}
@@ -1905,7 +2007,7 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
                   { key: "desiredRetirementIncome", label: t.taxEstate.desiredRetirementIncome }, { key: "pensionIncome", label: t.taxEstate.pensionIncome },
                   { key: "cppStartAge", label: t.taxEstate.cppStartAge }, { key: "oasStartAge", label: t.taxEstate.oasStartAge },
                   { key: "portfolioYield", label: t.taxEstate.portfolioYield }, { key: "incomeGrowthRate", label: t.taxEstate.incomeGrowthRate },
-                ].map(({ key, label, select }) => (
+                ].filter(f => !(hasAccounts && ["rrspBalance", "tfsaBalance", "nonRegBalance"].includes(f.key))).map(({ key, label, select }) => (
                   <div key={key}>
                     <label className="text-xs font-semibold text-gray-500 block mb-1">{label}</label>
                     {select ? (
@@ -1920,8 +2022,58 @@ function TaxProjectionPanel({ clientId, prefillPrimary, prefillSpouse, person = 
                   </div>
                 ))}
               </div>
+              {person === "both" && prefillSpouse && (
+                <p className="text-[11px] text-violet-700 bg-violet-50 border border-violet-100 rounded-lg px-3 py-2">Combined scenario: the projection is run separately for each spouse (their own age, income, accounts and half of any joint accounts) and the results are added together.</p>
+              )}
+              {hasAccounts && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 max-h-[320px] overflow-y-auto" data-testid="scenario-account-picker">
+                  <div className="flex items-center justify-between mb-2">
+                    <div>
+                      <p className="text-xs font-semibold text-gray-700">Investments included in this scenario</p>
+                      <p className="text-[11px] text-gray-400">Tick the registered and non-registered accounts that feed the projection. Amounts are used exactly as entered in Net Worth (US accounts are not converted here).</p>
+                    </div>
+                    <div className="flex gap-2 text-[11px]">
+                      <button type="button" className="text-violet-600 hover:underline" onClick={() => patchForm({ selectedAccountIds: ownerAccounts.map((a: any) => a.id) })}>All</button>
+                      <button type="button" className="text-violet-600 hover:underline" onClick={() => patchForm({ selectedAccountIds: [] })}>None</button>
+                    </div>
+                  </div>
+                  {([["rrsp", "Registered — RRSP / RRIF / LIRA / LIF / US pre-tax", "rrspBalance"], ["tfsa", "Registered — TFSA / Roth (tax-free)", "tfsaBalance"], ["nonreg", "Non-Registered", "nonRegBalance"]] as const).map(([b, title, balKey]) => {
+                    const accts = ownerAccounts.filter((a: any) => bucketOf(a.category) === b);
+                    if (accts.length === 0) return null;
+                    return (
+                      <div key={b} className="mt-3">
+                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-gray-500 mb-1">
+                          <span>{title}</span>
+                          <span className="text-gray-700 normal-case">{fmt$(Number((form as any)[balKey] || 0))}</span>
+                        </div>
+                        <div className="space-y-1">
+                          {accts.map((a: any) => (
+                            <label key={a.id} className="flex items-center gap-2 text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer">
+                              <input type="checkbox" checked={((form as any).selectedAccountIds ?? []).includes(a.id)} onChange={() => toggleAcct(a.id)} />
+                              <span className="flex-1 truncate">{a.name} <span className="text-[11px] text-gray-400">· {a.category}{isUsCat(a.category) ? " (US)" : ""} · {(a.owner ?? "primary")}</span></span>
+                              <span className="flex items-center gap-1" onClick={e => e.preventDefault()}>
+                                <span className="text-[11px] text-gray-400">$</span>
+                                <input type="number" min="0" step="100" className="w-28 px-2 py-1 rounded-md border border-gray-200 text-xs font-mono text-right"
+                                  title="Amount used in this scenario — edit to override the Net Worth value"
+                                  value={(form as any).acctAmounts?.[a.id] ?? Math.round(cadVal(a))}
+                                  onChange={e => patchForm({ acctAmounts: { ...((form as any).acctAmounts ?? {}), [a.id]: e.target.value } })} />
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between mt-1 px-3 text-[11px] text-gray-500">
+                          <span>Additional amount not in Net Worth</span>
+                          <input type="number" min="0" step="100" className="w-28 px-2 py-1 rounded-md border border-gray-200 text-xs font-mono text-right"
+                            value={(form as any)[b === "rrsp" ? "extraRrsp" : b === "tfsa" ? "extraTfsa" : "extraNonReg"] ?? "0"}
+                            onChange={e => patchForm({ [b === "rrsp" ? "extraRrsp" : b === "tfsa" ? "extraTfsa" : "extraNonReg"]: e.target.value })} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div className="p-5 border-t border-gray-100 flex gap-3 justify-end">
+            <div className="p-5 border-t border-gray-100 flex gap-3 justify-end shrink-0 bg-white">
               <button onClick={() => setShowForm(false)} className="px-4 py-2 text-sm border border-gray-200 rounded-xl text-gray-600">{t.common.cancel}</button>
               <button onClick={save} disabled={saving} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-xl font-semibold disabled:opacity-50">
                 {saving ? t.common.saving : t.taxEstate.runProjection}
@@ -2593,7 +2745,10 @@ export function TaxTab({ clientId, client, person: personProp = "primary", t = t
   const person = (personProp === "spouse" ? "spouse" : personProp === "combined" ? "both" : "primary") as "primary" | "spouse" | "both";
   const taxSubTabs = makeTaxSubTabs(t);
   const { data: projections = [] } = useRetirementProjections(clientId);
-  const ret = (projections as any[])[0] ?? null;
+  const retAll = projections as any[];
+  // Each spouse has their own retirement projection row (person = "primary" | "spouse"); fall back to the first one
+  const retOf = (who: string) => retAll.find((p: any) => (p.person ?? "primary") === who) ?? (who === "primary" ? (retAll[0] ?? null) : null);
+  const ret = retOf("primary");
 
   const hasSpouse = !!client?.spouseFirstName;
   const primaryLabel = client?.firstName ?? t.common.primary;
@@ -2602,34 +2757,43 @@ export function TaxTab({ clientId, client, person: personProp = "primary", t = t
 
   function buildPrefill(isPrimary: boolean) {
     if (!client) return null;
+    const r = retOf(isPrimary ? "primary" : "spouse");
     const dob    = isPrimary ? client.dateOfBirth : client.spouseDateOfBirth;
     const income = isPrimary ? Number(client.annualIncome ?? 0) : Number(client.spouseAnnualIncome ?? 0);
     const retAge = isPrimary
-      ? (client.retirementAge ?? Number(ret?.retirementAge ?? 65))
+      ? (client.retirementAge ?? Number(r?.retirementAge ?? 65))
       : (client.spouseRetirementAge ?? 65);
     const age       = dob ? (new Date().getFullYear() - new Date(dob).getFullYear()) : 40;
     const birthYear = dob ? new Date(dob).getFullYear() : (new Date().getFullYear() - age);
     const owner = isPrimary ? "primary" : "spouse";
-    const nwTfsa = (taxNwEntries as any[])
-      .filter(e => e.type === "asset" && e.category === "TFSA" &&
-        (e.owner === owner || (!e.owner && isPrimary)))
-      .reduce((s: number, e: any) => s + Number(e.value), 0);
+    const shareOf = (o: any) => { const x = String(o ?? "primary").toLowerCase(); return x === owner ? 1 : x === "joint" ? 0.5 : 0; };
+    const nwSum = (cats: string[]) => (taxNwEntries as any[])
+      .filter(e => e.type !== "liability" && cats.includes(e.category))
+      .reduce((s: number, e: any) => s + Number(e.value || 0) * shareOf(e.owner), 0);
+    const nwContrib = (cats: string[]) => (taxNwEntries as any[])
+      .filter(e => e.type !== "liability" && cats.includes(e.category))
+      .reduce((s: number, e: any) => s + parseFloat(e.metadata?.monthlyContribution || "0") * 12 * shareOf(e.owner), 0);
+    const RRSP_CATS = ["RRSP", "LIRA", "RRIF", "LIF", "401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
+    const TFSA_CATS = ["TFSA", "Roth IRA", "Roth 401(k)"];
+    const NONREG_CATS = ["Non-Registered", "Brokerage (Taxable)"];
+    const nwRrsp = nwSum(RRSP_CATS), nwTfsa = nwSum(TFSA_CATS), nwNonReg = nwSum(NONREG_CATS);
+    const cRrsp = nwContrib(RRSP_CATS), cTfsa = nwContrib(TFSA_CATS);
 
     return {
       currentAge:              String(age),
       retirementAge:           String(retAge),
-      planToAge:               String(Number(ret?.lifeExpectancy ?? 90)),
+      planToAge:               String(Number(r?.lifeExpectancy ?? 90)),
       province:                client.province ?? "ON",
       employmentIncome:        String(income),
       priorYearEarnedIncome:   String(income),
-      rrspBalance:             isPrimary ? String(Number(ret?.rrspBalance   ?? 0)) : "0",
-      tfsaBalance: nwTfsa > 0 ? String(nwTfsa) : (isPrimary ? String(Number(ret?.tfsaBalance ?? 0)) : "0"),
-      nonRegBalance:           isPrimary ? String(Number(ret?.nonRegBalance ?? 0)) : "0",
-      rrspAnnualContribution:  isPrimary ? String(Number(ret?.annualContribution      ?? 0)) : "0",
-      annualTfsaContribution:  isPrimary ? String(Number(ret?.annualTfsaContribution  ?? 0)) : "0",
-      desiredRetirementIncome: String(Number(ret?.desiredRetirementIncome ?? (isPrimary ? client.desiredRetirementIncome : client.spouseDesiredRetirementIncome) ?? 0)),
-      cppStartAge:             String(ret?.cppStartAge ?? 65),
-      oasStartAge:             String(ret?.oasStartAge ?? 65),
+      rrspBalance: nwRrsp > 0 ? String(Math.round(nwRrsp)) : (isPrimary ? String(Number(r?.rrspBalance ?? 0)) : "0"),
+      tfsaBalance: nwTfsa > 0 ? String(Math.round(nwTfsa)) : (isPrimary ? String(Number(r?.tfsaBalance ?? 0)) : "0"),
+      nonRegBalance: nwNonReg > 0 ? String(Math.round(nwNonReg)) : (isPrimary ? String(Number(r?.nonRegBalance ?? 0)) : "0"),
+      rrspAnnualContribution: cRrsp > 0 ? String(Math.round(cRrsp)) : (isPrimary ? String(Number(r?.annualContribution ?? 0)) : "0"),
+      annualTfsaContribution: cTfsa > 0 ? String(Math.round(cTfsa)) : (isPrimary ? String(Number(r?.annualTfsaContribution ?? 0)) : "0"),
+      desiredRetirementIncome: String(Number(r?.desiredRetirementIncome ?? (isPrimary ? client.desiredRetirementIncome : client.spouseDesiredRetirementIncome) ?? 0)),
+      cppStartAge:             String(r?.cppStartAge ?? 65),
+      oasStartAge:             String(r?.oasStartAge ?? 65),
       birthYear:               String(birthYear),
       age:                     String(age),
       higherIncome:            String(Math.max(Number(client.annualIncome ?? 0), Number(client.spouseAnnualIncome ?? 0))),
@@ -2639,7 +2803,16 @@ export function TaxTab({ clientId, client, person: personProp = "primary", t = t
 
   const prefillPrimary = buildPrefill(true);
   const prefillSpouse  = buildPrefill(false);
-  const activePrefill  = person === "spouse" ? prefillSpouse : prefillPrimary;
+  // Combined view: household totals (primary's ages) — the projection itself is run per spouse and added up
+  const prefillBoth = (() => {
+    if (!prefillPrimary) return null;
+    if (!prefillSpouse) return prefillPrimary;
+    const sum = (k: string) => String(Number((prefillPrimary as any)[k] || 0) + Number((prefillSpouse as any)[k] || 0));
+    return { ...prefillPrimary, employmentIncome: sum("employmentIncome"), priorYearEarnedIncome: sum("priorYearEarnedIncome"),
+      rrspBalance: sum("rrspBalance"), tfsaBalance: sum("tfsaBalance"), nonRegBalance: sum("nonRegBalance"),
+      desiredRetirementIncome: sum("desiredRetirementIncome"), rrspAnnualContribution: sum("rrspAnnualContribution"), annualTfsaContribution: sum("annualTfsaContribution") };
+  })();
+  const activePrefill  = person === "spouse" ? prefillSpouse : person === "both" ? prefillBoth : prefillPrimary;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300 px-1">
@@ -2665,7 +2838,7 @@ export function TaxTab({ clientId, client, person: personProp = "primary", t = t
         {activeSubTab === "notes"      && <TaxNotesPanel        clientId={clientId} />}
         {activeSubTab === "rrsp"       && <RrspRoomPanel        clientId={clientId} prefill={activePrefill} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} />}
         {activeSubTab === "tfsa"       && <TfsaRoomPanel        clientId={clientId} prefill={activePrefill} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} />}
-        {activeSubTab === "projection" && <TaxProjectionPanel   clientId={clientId} prefillPrimary={prefillPrimary} prefillSpouse={hasSpouse ? prefillSpouse : undefined} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} t={t} />}
+        {activeSubTab === "projection" && <TaxProjectionPanel   clientId={clientId} prefillPrimary={prefillPrimary} prefillSpouse={hasSpouse ? prefillSpouse : undefined} prefillBoth={prefillBoth} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} t={t} />}
         {activeSubTab === "capgains"   && <CapitalGainsPanel    clientId={clientId} client={client} person={person} />}
         {activeSubTab === "splitting"  && <IncomeSplittingPanel clientId={clientId} prefill={activePrefill} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} />}
       </div>
@@ -2838,6 +3011,8 @@ const deleteSession = async (runId: string) => {
         </button>
       </div>
 
+      <AiAutoStatus clientId={clientId} basePath="/api/clients" recsKey={["/api/clients/:clientId/ai-recommendations", clientId]} isFr={false} />
+
       {/* Generating spinner */}
       {generateRecs.isPending && (
         <div className="border border-purple-200 rounded-2xl p-5 bg-purple-50/50 text-center">
@@ -2913,6 +3088,7 @@ const deleteSession = async (runId: string) => {
                             <span className="font-semibold text-sm">{rec.title}</span>
                             {priorityBadge(rec.priority)}
                             <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded uppercase">{rec.category}</span>
+                            {rec.source === "auto" && <span className="text-[10px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded" data-testid={`badge-ai-auto-${rec.id}`}>Auto</span>}
                           </div>
                           <p className="text-sm text-muted-foreground leading-relaxed">
   {(() => {
@@ -3085,7 +3261,7 @@ const { data: plans = [] } = useClientPlans(selectedClientId ?? 0);
             {activeTab === "networth"   && <NetWorthTab      clientId={selectedClientId} />}
             {activeTab === "retirement" && selectedClientId && <RetirementTab clientId={selectedClientId} clientName={(selectedClient as any)?.firstName} />}
             {activeTab === "insurance"  && <InsuranceTab     clientId={selectedClientId} planId={activePlanId} client={selectedClient} />}
-            {activeTab === "resp"       && <RESPTab          clientId={selectedClientId} planId={activePlanId} />}
+            {activeTab === "resp"       && <RESPTab          clientId={selectedClientId} planId={activePlanId} client={selectedClient as any} />}
             {activeTab === "debt"       && <DebtTab          clientId={selectedClientId} planId={activePlanId} />}
             {activeTab === "tax" && (
               (selectedClient as any)?.jurisdiction === "US"

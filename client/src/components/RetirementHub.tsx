@@ -83,7 +83,7 @@ export function RetirementHub({ clientId, client, person, onPersonChange, t = tr
           </>
           )}
           {subtab === "pension" && (
-            <PensionTab clientId={clientId} client={client} person={person === "combined" ? "primary" : person} t={t} />
+            <PensionTab clientId={clientId} client={client} person={person === "combined" ? "all" : person} t={t} />
           )}
           {subtab === "meltdown" && !isUs && (
             <MeltdownTab clientId={clientId} client={client} person={person} />

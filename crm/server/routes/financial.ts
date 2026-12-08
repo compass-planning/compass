@@ -23,6 +23,7 @@ import {
 } from "@shared/schema";
 import { isAuthenticated } from "../auth";
 import { safe, ownsClient, ownsPlan } from "../fpUtils";
+import { getAutoState, setAutoEnabled } from "../aiAuto";
 import { sumAum } from "../aum";
 import { mirrorNwCardToDebt, mirrorDebtCardToNw, removeDebtForNw, removeNwForDebt, ensureCardLinks } from "../debtLink";
 
@@ -148,7 +149,7 @@ r.get("/clients/:clientId/liabilities", async (req: any, res: Response) => {
   const [nwRows, debtRows] = await Promise.all([
     db.select({ id: netWorthEntries.id, name: netWorthEntries.name, category: netWorthEntries.category, value: netWorthEntries.value, metadata: netWorthEntries.metadata })
       .from(netWorthEntries).where(and(eq(netWorthEntries.clientId, cid), eq(netWorthEntries.type, "liability"))),
-    db.select({ id: debtEntries.id, name: debtEntries.name, category: debtEntries.category, balance: debtEntries.balance, interestRate: debtEntries.interestRate, minimumPayment: debtEntries.minimumPayment, payoffStrategy: debtEntries.payoffStrategy, nwEntryId: debtEntries.nwEntryId })
+    db.select({ id: debtEntries.id, name: debtEntries.name, category: debtEntries.category, balance: debtEntries.balance, interestRate: debtEntries.interestRate, minimumPayment: debtEntries.minimumPayment, payoffStrategy: debtEntries.payoffStrategy, nwEntryId: debtEntries.nwEntryId, institution: debtEntries.institution, creditLimit: debtEntries.creditLimit })
       .from(debtEntries).where(eq(debtEntries.clientId, cid)),
   ]);
   const lc = (v?: string | null) => (v ?? "").trim().toLowerCase();
@@ -164,7 +165,8 @@ r.get("/clients/:clientId/liabilities", async (req: any, res: Response) => {
     return {
       id: nw.id, name: nw.name, category: nw.category, balance: Number(nw.value), interestRate: rate,
       minimumPayment: monthlyPayment, annualCost: monthlyPayment ? monthlyPayment * 12 : null,
-      creditLimit: meta.creditLimit != null ? Number(meta.creditLimit) : null,
+      creditLimit: meta.creditLimit != null ? Number(meta.creditLimit) : (match?.creditLimit != null ? Number(match.creditLimit) : null),
+      institution: meta.institution ?? match?.institution ?? null,
       payoffStrategy: match?.payoffStrategy ?? null,
       debtEntryId: match?.id ?? null, nwEntryId: nw.id,
       source: match ? "debt_entries" : "net_worth",
@@ -172,7 +174,7 @@ r.get("/clients/:clientId/liabilities", async (req: any, res: Response) => {
   });
   debtRows.forEach(d => {
     if (usedDebt.has(d.id) || (d.nwEntryId != null && nwRows.some(n => n.id === d.nwEntryId))) return;
-    merged.push({ id: d.id, name: d.name, category: d.category, balance: Number(d.balance), interestRate: Number(d.interestRate), minimumPayment: Number(d.minimumPayment), annualCost: Number(d.minimumPayment) * 12, payoffStrategy: d.payoffStrategy, debtEntryId: d.id, nwEntryId: null, source: "debt_entries" });
+    merged.push({ id: d.id, name: d.name, category: d.category, balance: Number(d.balance), interestRate: Number(d.interestRate), minimumPayment: Number(d.minimumPayment), annualCost: Number(d.minimumPayment) * 12, payoffStrategy: d.payoffStrategy, creditLimit: d.creditLimit != null ? Number(d.creditLimit) : null, institution: d.institution ?? null, debtEntryId: d.id, nwEntryId: null, source: "debt_entries" });
   });
   res.json(merged);
 });
@@ -206,6 +208,10 @@ r.post("/clients/:id/retirement", async (req: any, res: Response) => {
   try {
     const data = safe(req.body.data ?? req.body);
     if (data.currentSavings && !data.rrspBalance) data.rrspBalance = data.currentSavings;
+    // current_savings is NOT NULL: default it to the sum of the account balances
+    if (data.currentSavings == null || data.currentSavings === "") {
+      data.currentSavings = String(Math.round(Number(data.rrspBalance || 0) + Number(data.tfsaBalance || 0) + Number(data.nonRegBalance || 0)));
+    }
     const [row] = await (db.insert(retirementProjections) as any).values({ clientId: cid, person: data.person ?? "primary", currentAge: data.currentAge || 35, retirementAge: data.retirementAge || 65, ...data }).returning();
     res.status(201).json(row);
   } catch (err: any) {
@@ -694,7 +700,7 @@ r.post("/clients/:id/ai-recommendations/generate", async (req: any, res: Respons
         totalAssets:      assets,
         totalLiabilities: liabs,
         netWorth:         assets - liabs,
-        rrsp:             nw.filter(e => e.category === "RRSP").reduce((s, e) => s + Number(e.value), 0),
+        rrsp:             nw.filter(e => ["RRSP","LIRA","RRIF","LIF"].includes(e.category as string)).reduce((s, e) => s + Number(e.value), 0),
         tfsa:             nw.filter(e => e.category === "TFSA").reduce((s, e) => s + Number(e.value), 0),
         nonReg:           nw.filter(e => e.category === "Non-Registered").reduce((s, e) => s + Number(e.value), 0),
         realEstate:       nw.filter(e => ["Principal Residence","Real Estate (other)"].includes(e.category ?? "")).reduce((s, e) => s + Number(e.value), 0),
@@ -723,7 +729,7 @@ r.post("/clients/:id/ai-recommendations/generate", async (req: any, res: Respons
       } : null,
       goals: goals.map(g => ({ title: g.title, type: g.goalType, priority: g.priority, targetAmount: Number(g.targetAmount ?? 0), targetYear: g.targetYear })),
       incomeSources: incSources.map(s => ({
-        owner: s.owner, type: s.sourceType, label: s.label, annualAmount: Number(s.annualAmount),
+        owner: s.owner, type: s.sourceType, label: s.label, account: s.sourceAccountName ?? undefined, annualAmount: Number(s.annualAmount),
         taxability: s.taxability, startAge: s.startAge, endAge: s.endAge,
         indexedToInflation: s.indexedToInflation, isSurvivorBenefit: s.isSurvivorBenefit,
         survivorPercentage: s.survivorPercentage ? Number(s.survivorPercentage) : null,
@@ -892,6 +898,7 @@ r.delete("/clients/:id/policies/:pid", async (req: any, res: Response) => {
 // HOUSEHOLD EXPENSES
 // ─────────────────────────────────────────────────────────────────────────────
 
+const expenseOwner = (b: any) => { const o = { ...safe(b) } as any; if ("owner" in o && !["primary", "spouse", "joint"].includes(o.owner)) o.owner = "joint"; return o; };
 r.get("/clients/:id/expenses", async (req: any, res: Response) => {
   const cid = +req.params.id;
   if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
@@ -902,7 +909,7 @@ r.post("/clients/:id/expenses", async (req: any, res: Response) => {
   const cid = +req.params.id;
   if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
   try {
-    const [row] = await (db.insert(householdExpenses) as any).values({ clientId: cid, ...safe(req.body) }).returning();
+    const [row] = await (db.insert(householdExpenses) as any).values({ clientId: cid, ...expenseOwner(req.body) }).returning();
     res.status(201).json(row);
   } catch (err: any) { logger.error("[expenses POST]", err.message); res.status(500).json({ message: err.message }); }
 });
@@ -910,7 +917,7 @@ r.post("/clients/:id/expenses", async (req: any, res: Response) => {
 r.patch("/clients/:id/expenses/:eid", async (req: any, res: Response) => {
   const cid = +req.params.id;
   if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
-  const [row] = await db.update(householdExpenses).set(safe(req.body))
+  const [row] = await db.update(householdExpenses).set(expenseOwner(req.body))
     .where(and(eq(householdExpenses.id, +req.params.eid), eq(householdExpenses.clientId, cid))).returning();
   res.json(row);
 });
@@ -920,6 +927,206 @@ r.delete("/clients/:id/expenses/:eid", async (req: any, res: Response) => {
   if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
   await db.delete(householdExpenses).where(and(eq(householdExpenses.id, +req.params.eid), eq(householdExpenses.clientId, cid)));
   res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────
+// HOUSEHOLD BUDGET — one JSON document per household (template: OSB Budgeting Template v1.1)
+// ─────────────────────────────────────────────────────────────────
+const BUDGET_FREQS = new Set(["weekly", "biweekly", "semimonthly", "monthly", "quarterly", "semiannual", "annual"]);
+function cleanBudget(raw: any) {
+  const out: { period: string; lines: Record<string, { amount: number | null; freq: string; detail?: string }> } = { period: "monthly", lines: {} };
+  if (raw && typeof raw === "object") {
+    if (BUDGET_FREQS.has(raw.period)) out.period = raw.period;
+    const lines = raw.lines && typeof raw.lines === "object" ? raw.lines : {};
+    for (const key of Object.keys(lines).slice(0, 200)) {
+      if (!/^[a-z0-9_]{1,40}$/.test(key)) continue;
+      const l = lines[key] ?? {};
+      const amount = l.amount === null || l.amount === undefined || l.amount === "" ? null : Number(l.amount);
+      if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 1e9)) continue;
+      const freq = BUDGET_FREQS.has(l.freq) ? l.freq : "";
+      const line: { amount: number | null; freq: string; detail?: string } = { amount: amount === null ? null : Math.round(amount * 100) / 100, freq };
+      if (typeof l.detail === "string" && l.detail.trim()) line.detail = l.detail.trim().slice(0, 120);
+      out.lines[key] = line;
+    }
+  }
+  return out;
+}
+const firstRow = (r: any) => (r?.rows ?? r)?.[0];
+
+r.get("/clients/:id/budget", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const row = firstRow(await db.execute(sql`SELECT data, updated_at FROM client_budgets WHERE client_id = ${cid}`));
+    res.json({ data: row?.data ?? null, updatedAt: row?.updated_at ?? null });
+  } catch (err: any) { logger.error("[budget GET]", err.message); res.status(500).json({ message: err.message }); }
+});
+
+r.put("/clients/:id/budget", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const data = cleanBudget(req.body?.data);
+    await db.execute(sql`INSERT INTO client_budgets (client_id, data, updated_at) VALUES (${cid}, ${JSON.stringify(data)}::jsonb, now())
+      ON CONFLICT (client_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`);
+    res.json({ data });
+  } catch (err: any) { logger.error("[budget PUT]", err.message); res.status(500).json({ message: err.message }); }
+});
+
+// ── Budget → Expenses sync ──────────────────────────────────────────────────
+// Writes the budget's expense lines into household_expenses as one row per category,
+// tagged notes='budget-sync'. Re-running replaces only those rows; manual entries are kept.
+const BUDGET_SYNC_TAG = "budget-sync";
+const BUDGET_PER_MONTH: Record<string, number> = { weekly: 52 / 12, biweekly: 26 / 12, semimonthly: 2, monthly: 1, quarterly: 1 / 3, semiannual: 1 / 6, annual: 1 / 12 };
+const BUDGET_CAT_BY_KEY: Record<string, string> = {
+  h_utilities: "Utilities", h_phone: "Utilities",
+  t_loan: "Debt Payments", t_insurance: "Insurance Premiums",
+  fa_childcare: "Childcare & Education", fa_support: "Spousal Support", fa_childsupport: "Child Support", fa_allowance: "Other",
+  l_vacation: "Travel",
+  he_insurance: "Insurance Premiums",
+  m_lit: "Debt Payments", m_student: "Debt Payments", m_education: "Childcare & Education",
+};
+const BUDGET_CAT_BY_PREFIX: [string, string][] = [
+  ["fa_", "Other"], ["he_", "Healthcare"], ["h_", "Housing"], ["f_", "Food & Groceries"], ["t_", "Transportation"],
+  ["l_", "Entertainment & Leisure"], ["p_", "Clothing & Personal Care"], ["m_", "Other"],
+];
+const BUDGET_ESSENTIAL = new Set(["Housing", "Utilities", "Food & Groceries", "Transportation", "Healthcare", "Insurance Premiums", "Debt Payments", "Childcare & Education"]);
+function budgetCategory(key: string): string | null {
+  if (BUDGET_CAT_BY_KEY[key]) return BUDGET_CAT_BY_KEY[key];
+  for (const [p, c] of BUDGET_CAT_BY_PREFIX) if (key.startsWith(p)) return c;
+  return null; // income (inc_) and savings (s_) lines are not expenses
+}
+
+r.post("/clients/:id/budget/sync-expenses", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const row = firstRow(await db.execute(sql`SELECT data FROM client_budgets WHERE client_id = ${cid}`));
+    if (!row?.data) return res.status(400).json({ message: "No budget saved yet" });
+    const totals: Record<string, number> = {};
+    for (const [key, l] of Object.entries<any>(row.data.lines ?? {})) {
+      const cat = budgetCategory(key);
+      const m = Number(l?.amount) > 0 ? Number(l.amount) * (BUDGET_PER_MONTH[l.freq] ?? 0) : 0;
+      if (!cat || m <= 0) continue;
+      totals[cat] = (totals[cat] ?? 0) + m;
+    }
+    const removed = await db.delete(householdExpenses).where(and(eq(householdExpenses.clientId, cid), eq(householdExpenses.notes, BUDGET_SYNC_TAG))).returning();
+    const values = Object.entries(totals).map(([category, m]) => ({
+      clientId: cid, category, description: "From Budget",
+      monthlyAmount: m.toFixed(2), annualAmount: (m * 12).toFixed(2), frequency: "monthly",
+      isEssential: BUDGET_ESSENTIAL.has(category), includeInRetirement: true, retirementAdjustmentPct: 100, notes: BUDGET_SYNC_TAG,
+    }));
+    if (values.length) await (db.insert(householdExpenses) as any).values(values);
+    const manual = await db.select().from(householdExpenses).where(and(eq(householdExpenses.clientId, cid)));
+    const manualCount = manual.filter((e: any) => e.notes !== BUDGET_SYNC_TAG).length;
+    res.json({ created: values.length, replaced: removed.length, manualKept: manualCount, monthlyTotal: Math.round(Object.values(totals).reduce((a, b) => a + b, 0) * 100) / 100 });
+  } catch (err: any) { logger.error("[budget sync]", err.message); res.status(500).json({ message: err.message }); }
+});
+
+// ── Automatic AI recommendations: per-client status + on/off ────────────────
+r.get("/clients/:id/ai-auto", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try { res.json(await getAutoState(cid)); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
+r.put("/clients/:id/ai-auto", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try { await setAutoEnabled(cid, req.body?.enabled !== false); res.json(await getAutoState(cid)); } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
+// ── Investor Profile Questionnaire ──────────────────────────────────────────
+const IP_LEVELS = new Set(["safety", "income", "balanced", "growth", "aggressive"]);
+const IP_PLAN_TYPES = new Set(["nonreg", "tfsa", "rsp", "rif", "lira", "lif", "resp", "rdsp", "other"]);
+const IP_DATE = /^\d{4}-\d{2}-\d{2}$/;
+function cleanInvestorProfile(raw: any) {
+  const d = raw && typeof raw === "object" ? raw : {};
+  const answers: Record<string, string> = {};
+  if (d.answers && typeof d.answers === "object") {
+    for (const [k, v] of Object.entries<any>(d.answers)) {
+      const n = /^q(\d{1,2})$/.exec(k)?.[1];
+      if (n && +n >= 1 && +n <= 15 && typeof v === "string" && /^[a-z]\d{1,2}$/.test(v)) answers[k] = v;
+    }
+  }
+  const date = (v: any) => (typeof v === "string" && IP_DATE.test(v) ? v : "");
+  const text = (v: any, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  return {
+    owner: ["primary", "spouse", "joint"].includes(d.owner) ? d.owner : "primary",
+    planTypes: Array.isArray(d.planTypes) ? Array.from(new Set<string>(d.planTypes.filter((x: any) => IP_PLAN_TYPES.has(x)))) : [],
+    answers,
+    override: IP_LEVELS.has(d.override) ? d.override : "",
+    overrideReason: text(d.overrideReason, 1000),
+    advisorNotes: text(d.advisorNotes, 4000),
+    completedOn: date(d.completedOn), clientSignedOn: date(d.clientSignedOn), advisorSignedOn: date(d.advisorSignedOn),
+    // Computed by the questionnaire in the browser; the automatic AI recommendations read it.
+    result: d.result && typeof d.result === "object" ? {
+      complete: d.result.complete === true,
+      recommended: IP_LEVELS.has(d.result.recommended) ? d.result.recommended : null,
+      final: IP_LEVELS.has(d.result.final) ? d.result.final : null,
+      capacity: Number.isFinite(+d.result.capacity) ? Math.max(0, Math.min(100, +d.result.capacity)) : 0,
+      attitude: Number.isFinite(+d.result.attitude) ? Math.max(0, Math.min(100, +d.result.attitude)) : 0,
+    } : undefined,
+  };
+}
+const ipAge = (dob: any) => {
+  if (!dob) return null;
+  const b = new Date(String(dob).slice(0, 10)); if (isNaN(+b)) return null;
+  const n = new Date(); let a = n.getFullYear() - b.getFullYear();
+  if (n.getMonth() < b.getMonth() || (n.getMonth() === b.getMonth() && n.getDate() < b.getDate())) a--;
+  return a;
+};
+const ipNum = (v: any) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+
+r.get("/clients/:id/investor-profiles", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const rows = (await db.execute(sql`SELECT id, data, updated_at FROM client_investor_profiles WHERE client_id = ${cid} ORDER BY id`) as any).rows ?? [];
+    const [c] = await db.select().from(clients).where(eq(clients.id, cid)).limit(1);
+    const nw = await db.select().from(netWorthEntries).where(eq(netWorthEntries.clientId, cid));
+    const netWorth = nw.reduce((s: number, e: any) => s + (e.type === "liability" ? -1 : 1) * Number(e.value ?? 0), 0);
+    const cc: any = c ?? {};
+    res.json({
+      profiles: rows.map((x: any) => ({ id: x.id, data: x.data, updatedAt: x.updated_at })),
+      context: {
+        firstName: cc.firstName ?? "", spouseFirstName: cc.spouseFirstName ?? "",
+        age: ipAge(cc.dateOfBirth), spouseAge: ipAge(cc.spouseDateOfBirth),
+        income: ipNum(cc.annualIncome), spouseIncome: ipNum(cc.spouseAnnualIncome),
+        netWorth: nw.length ? Math.round(netWorth) : null,
+      },
+    });
+  } catch (err: any) { logger.error("[investor profiles GET]", err.message); res.status(500).json({ message: err.message }); }
+});
+
+r.post("/clients/:id/investor-profiles", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const data = cleanInvestorProfile(req.body?.data);
+    const row = firstRow(await db.execute(sql`INSERT INTO client_investor_profiles (client_id, data) VALUES (${cid}, ${JSON.stringify(data)}::jsonb) RETURNING id, data, updated_at`));
+    res.status(201).json({ id: row.id, data: row.data, updatedAt: row.updated_at });
+  } catch (err: any) { logger.error("[investor profiles POST]", err.message); res.status(500).json({ message: err.message }); }
+});
+
+r.put("/clients/:id/investor-profiles/:pid", async (req: any, res: Response) => {
+  const cid = +req.params.id; const pid = +req.params.pid;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const data = cleanInvestorProfile(req.body?.data);
+    const row = firstRow(await db.execute(sql`UPDATE client_investor_profiles SET data = ${JSON.stringify(data)}::jsonb, updated_at = now() WHERE id = ${pid} AND client_id = ${cid} RETURNING id, data, updated_at`));
+    if (!row) return res.status(404).json({ message: "Not found" });
+    res.json({ id: row.id, data: row.data, updatedAt: row.updated_at });
+  } catch (err: any) { logger.error("[investor profiles PUT]", err.message); res.status(500).json({ message: err.message }); }
+});
+
+r.delete("/clients/:id/investor-profiles/:pid", async (req: any, res: Response) => {
+  const cid = +req.params.id; const pid = +req.params.pid;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    await db.execute(sql`DELETE FROM client_investor_profiles WHERE id = ${pid} AND client_id = ${cid}`);
+    res.json({ ok: true });
+  } catch (err: any) { logger.error("[investor profiles DELETE]", err.message); res.status(500).json({ message: err.message }); }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1108,9 +1315,12 @@ r.get("/clients/:clientId/financial-planning-report", async (req: any, res: Resp
   try {
     const [plan] = await db.select().from(financialPlans).where(eq(financialPlans.clientId, cid));
     const [client] = await db.select().from(clients).where(eq(clients.id, cid));
-    const { generateComprehensiveReport } = await import("../services/reportGenerator") as any;
+    const { generateComprehensiveReport, setReportFirm } = await import("../services/reportGenerator") as any;
+    const { loadReportContext } = await import("../services/reportContext") as any;
+    const rc = await loadReportContext(req, client);
+    setReportFirm(rc.firm);
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(generateComprehensiveReport({ plan, client } as any));
+    res.send(generateComprehensiveReport({ plan, client, advisor: rc.advisor } as any));
   } catch (e: any) { res.status(500).json({ message: e.message }); }
 });
 
@@ -1122,11 +1332,20 @@ r.post("/clients/:clientId/financial-plan-report", async (req: any, res: Respons
     if (!plan) return res.status(400).json({ message: "plan is required" });
     const [clientRow] = await db.select().from(clients).where(eq(clients.id, cid));
     if (!clientRow) return res.status(404).json({ message: "Client not found" });
-    const { generateFinancialPlanReport } = await import("../services/reportGenerator") as any;
-    const html = generateFinancialPlanReport({ plan, client: clientRow });
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(html);
-  } catch (e: any) { logger.error("[financial-plan-report]", e.message); res.status(500).json({ message: e.message }); }
+    const { generateFinancialPlanReport, setReportFirm } = await import("../services/reportGenerator") as any;
+    const { loadReportContext } = await import("../services/reportContext") as any;
+    const rc = await loadReportContext(req, clientRow);
+    setReportFirm(rc.firm);
+    const html = generateFinancialPlanReport({ plan, client: clientRow, advisor: rc.advisor, firmName: rc.firm });
+    // The client saves this response as a .pdf, so it must be a real PDF (headless Chromium), not HTML.
+    const { generatePdfFromHtml } = await import("../services/pdfService") as any;
+    const pdfBuffer: Buffer = await generatePdfFromHtml(html);
+    const safeName = `${(clientRow.firstName ?? "client").replace(/[^a-z0-9]/gi, "_")}_Financial_Plan_${new Date().toISOString().slice(0, 10)}.pdf`;
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+    res.setHeader("Content-Length", pdfBuffer.length);
+    res.send(pdfBuffer);
+  } catch (e: any) { logger.error("[financial-plan-report]", e?.stack ?? e.message); res.status(500).json({ message: e.message }); }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1234,7 +1453,7 @@ r.post("/clients/:clientId/generate-plan-stream", async (req: any, res: Response
       estate:    estate.slice(0, 3).map(e => ({ category: (e as any).category, title: (e as any).title, content: (e as any).content })),
       pensions,
       incomeSources: (incSrcs as any[]).map(s => ({
-        owner: s.owner, type: s.sourceType, label: s.label, annualAmount: Number(s.annualAmount),
+        owner: s.owner, type: s.sourceType, label: s.label, account: s.sourceAccountName ?? undefined, annualAmount: Number(s.annualAmount),
         taxability: s.taxability, startAge: s.startAge, endAge: s.endAge,
         indexedToInflation: s.indexedToInflation, isSurvivorBenefit: s.isSurvivorBenefit,
         survivorPercentage: s.survivorPercentage ? Number(s.survivorPercentage) : null,
@@ -1382,7 +1601,7 @@ r.post("/clients/:clientId/generate-plan", async (req: any, res: Response) => {
       estate: estate.map(e => ({ category: (e as any).category, title: (e as any).title, content: (e as any).content })),
       pensions,
       incomeSources: (incSrcs2 as any[]).map(s => ({
-        owner: s.owner, type: s.sourceType, label: s.label, annualAmount: Number(s.annualAmount),
+        owner: s.owner, type: s.sourceType, label: s.label, account: s.sourceAccountName ?? undefined, annualAmount: Number(s.annualAmount),
         taxability: s.taxability, startAge: s.startAge, endAge: s.endAge,
         indexedToInflation: s.indexedToInflation, isSurvivorBenefit: s.isSurvivorBenefit,
         survivorPercentage: s.survivorPercentage ? Number(s.survivorPercentage) : null,
@@ -1537,12 +1756,18 @@ r.post("/clients/:id/retirement/:projId/project", async (req: any, res: Response
     const p: any = proj;
     const province = p.province || (client as any)?.province || "ON";
     const { runCanadianProjection } = await import("../engine/canadianRetirementEngine");
+    const _dobRaw = (proj as any).person === "spouse" ? (client as any)?.spouseDateOfBirth : (client as any)?.dateOfBirth;
+    const _birthYear = _dobRaw ? new Date(_dobRaw).getFullYear() : new Date().getFullYear() - Number((proj as any).currentAge || 40);
+    const usRmdStart = _birthYear >= 1960 ? 75 : 73;  // SECURE 2.0
     const result = runCanadianProjection({
       currentAge: Number(p.currentAge || 40),
       retirementAge: Number(p.retirementAge || 65),
       lifeExpectancy: Number(p.lifeExpectancy || 90),
       province: province as any,
       rrspBalance: Number(p.rrspBalance || 0),
+      rrifBalance:             Number((proj as any).rrifBalance || 0),
+      usPretaxBalance:         Number((proj as any).usPretaxBalance || 0),
+      usRmdStartAge:           usRmdStart,
       tfsaBalance: Number(p.tfsaBalance || 0),
       nonRegBalance: Number(p.nonRegBalance || 0),
       nonRegTaxType: (p.nonRegTaxType || "mixed") as any,

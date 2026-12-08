@@ -7,6 +7,31 @@ import { BASELINE_SQL } from "./baselineSql";
  * first-run baseline, so existing databases pick them up without a manual migration.
  */
 const ADDITIVE_SQL = `
+CREATE TABLE IF NOT EXISTS client_investor_profiles (
+  id serial PRIMARY KEY,
+  client_id integer NOT NULL,
+  data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS client_investor_profiles_client_idx ON client_investor_profiles (client_id);
+CREATE TABLE IF NOT EXISTS client_ai_auto (
+  client_id integer PRIMARY KEY NOT NULL,
+  enabled boolean NOT NULL DEFAULT true,
+  status text NOT NULL DEFAULT 'idle',
+  last_signature text,
+  last_run_at timestamp,
+  last_error text,
+  runs_day date,
+  runs_today integer NOT NULL DEFAULT 0,
+  started_at timestamp,
+  updated_at timestamp NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS client_budgets (
+  client_id integer PRIMARY KEY NOT NULL,
+  data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS email_audit_logs (
   id serial PRIMARY KEY NOT NULL,
   company_id integer,
@@ -21,6 +46,7 @@ CREATE TABLE IF NOT EXISTS email_audit_logs (
   hash text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE household_expenses ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT 'joint';
 ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS contribution_start_age integer;
 ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS no_longer_contributing boolean DEFAULT false;
 ALTER TABLE pension_plans ADD COLUMN IF NOT EXISTS avg_annual_return numeric(5,2);
@@ -98,13 +124,39 @@ CREATE TABLE IF NOT EXISTS saved_reports (
 );
 ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS projection_data jsonb;
 ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS plan_id integer;
+ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'manual';
 ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS run_id text;
 ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS description text;
 ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS updated_at timestamp DEFAULT now() NOT NULL;
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS pension_type text;
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS retained_by_staff_id integer;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS client_type text DEFAULT 'personal' NOT NULL;
+CREATE TABLE IF NOT EXISTS corporate_profiles (
+  client_id integer PRIMARY KEY, legal_name text, operating_name text, business_number text, incorporation_date text,
+  province text, industry text, employees integer, website text, address text, city text, postal_code text,
+  status text NOT NULL DEFAULT 'active', notes text, updated_at timestamp DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS corporate_contacts (
+  id serial PRIMARY KEY, client_id integer NOT NULL, name text NOT NULL, role text NOT NULL DEFAULT 'owner', title text,
+  email text, phone text, ownership_pct numeric(6,2), linked_client_id integer, notes text, created_at timestamp DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS corporate_contacts_client_idx ON corporate_contacts(client_id);
+CREATE TABLE IF NOT EXISTS corporate_policies (
+  id serial PRIMARY KEY, client_id integer NOT NULL, policy_type text NOT NULL DEFAULT 'key_person', carrier text, policy_number text,
+  insured_name text, coverage_amount numeric(14,2), premium numeric(12,2), premium_frequency text DEFAULT 'monthly',
+  policy_owner text, beneficiary text, start_date text, renewal_date text, status text NOT NULL DEFAULT 'active', notes text,
+  created_at timestamp DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS corporate_policies_client_idx ON corporate_policies(client_id);
 ALTER TABLE income_sources ADD COLUMN IF NOT EXISTS profile_synced text;
+ALTER TABLE income_sources ADD COLUMN IF NOT EXISTS source_account_id integer;
+ALTER TABLE income_sources ADD COLUMN IF NOT EXISTS source_account_name text;
+ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS account_ids jsonb;
+ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS rrif_balance numeric(14,2) DEFAULT 0;
+ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS us_pretax_balance numeric(14,2) DEFAULT 0;
 ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS nw_entry_id integer;
+ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS institution text;
+ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS credit_limit numeric(14,2);
 ALTER TABLE client_policies ADD COLUMN IF NOT EXISTS agent_of_record boolean DEFAULT false;
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS failed_login_count integer NOT NULL DEFAULT 0;
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS locked_until timestamp;
@@ -140,6 +192,22 @@ CREATE TABLE IF NOT EXISTS privacy_requests (
   received_at date NOT NULL DEFAULT current_date, due_at date NOT NULL, status text NOT NULL DEFAULT 'open',
   completed_at date, notes text, created_by text, created_at timestamp NOT NULL DEFAULT now()
 );
+-- Pension rate columns were numeric(5,4) (max 9.9999); an employer match of 10% or more overflowed and the save failed.
+ALTER TABLE pension_plans ALTER COLUMN accrual_rate TYPE numeric(9,4);
+ALTER TABLE pension_plans ALTER COLUMN employer_match_pct TYPE numeric(9,4);
+ALTER TABLE pension_plans ALTER COLUMN indexing_rate TYPE numeric(9,4);
+ALTER TABLE pension_plans ALTER COLUMN survivor_benefit_pct TYPE numeric(9,4);
+CREATE TABLE IF NOT EXISTS document_files (
+  document_id integer PRIMARY KEY,
+  client_id integer NOT NULL,
+  original_name text NOT NULL,
+  mime_type text NOT NULL DEFAULT 'application/octet-stream',
+  size_bytes integer NOT NULL,
+  data bytea NOT NULL,
+  uploaded_by integer,
+  uploaded_at timestamp NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS document_files_client_idx ON document_files (client_id);
 CREATE TABLE IF NOT EXISTS plan_prices (app text NOT NULL, plan text NOT NULL, monthly_price numeric(10,2) NOT NULL DEFAULT 0, PRIMARY KEY (app, plan));
 CREATE TABLE IF NOT EXISTS login_devices (
   id serial PRIMARY KEY NOT NULL,
@@ -159,6 +227,9 @@ ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS updated_at timestamp DEFAULT n
 ALTER TABLE di_analyses ADD COLUMN IF NOT EXISTS plan_id integer;
 ALTER TABLE di_analyses ADD COLUMN IF NOT EXISTS data jsonb DEFAULT '{}'::jsonb NOT NULL;
 ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_id integer;
+ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_type text DEFAULT 'individual';
+ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_group text;
+ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS plan_owner text DEFAULT 'primary';
 ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS child_dob text;
 ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS current_resp_balance numeric(15,2);
 ALTER TABLE education_savings ADD COLUMN IF NOT EXISTS annual_contribution numeric(15,2);

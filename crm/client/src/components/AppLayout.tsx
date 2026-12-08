@@ -1,7 +1,7 @@
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { useState, useEffect } from "react";
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Users, PieChart, Settings, Search, UserCog, LogOut, Mail, CalendarDays, Mic, TrendingUp, Building2, CheckSquare, PanelLeftClose, PanelLeftOpen, LineChart, Sun } from "lucide-react";
+import { LayoutDashboard, Users, PieChart, Settings, Search, UserCog, LogOut, Mail, CalendarDays, Mic, TrendingUp, Building2, CheckSquare, Briefcase, PanelLeftClose, PanelLeftOpen, Sun } from "lucide-react";
 import { ReportProblem } from "@/components/ReportProblem";
 import { useAuth } from "@/hooks/use-auth";
 import { CompassLogo } from "@/components/CompassLogo";
@@ -44,7 +44,7 @@ export function AppLayout({ children, sidebarOverride, noPadding, workspaceMode 
     { href: "/pipeline", label: t("nav.pipeline"), icon: TrendingUp, moduleKey: "modulePipeline" },
     { href: "/tasks", label: t("nav.tasks"), icon: CheckSquare },
     { href: "/clients", label: t("nav.clients"), icon: Users },
-    { href: "/financial-planning", label: t("nav.financialPlanning"), icon: LineChart, roles: ["general_manager", "sales_manager", "advisor"], moduleKey: "moduleFinancialPlanning" },
+    { href: "/corporate", label: isFr ? "Clients corporatifs" : "Corporate Clients", icon: Briefcase },
     { href: "/users", label: t("nav.team"), icon: UserCog, roles: ["general_manager", "office_admin", "sales_manager", "advisor_admin"] },
     { href: "/analytics", label: t("nav.analytics"), icon: PieChart, roles: ["general_manager", "sales_manager"], moduleKey: "moduleAnalytics" },
     { href: "/email", label: t("nav.email"), icon: Mail, moduleKey: "moduleEmail" },

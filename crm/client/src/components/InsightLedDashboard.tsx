@@ -58,6 +58,7 @@ interface Overview {
 }
 
 interface NWEntry {
+  owner?: string | null;
   id: number;
   type: string;
   category: string;
@@ -86,6 +87,10 @@ const CATEGORY_COLORS: Record<string, string> = {
   Business: "#fbbf24",
   "Cash/Bank": "#f43f5e",
   "Other Asset": "#a78bfa",
+  RRIF: "#818cf8", LIF: "#a5b4fc", LIRA: "#93c5fd",
+  "Traditional IRA": "#f59e0b", "Roth IRA": "#10b981", "401(k)": "#f97316", "Roth 401(k)": "#14b8a6",
+  "403(b)": "#fb923c", "SEP / SIMPLE IRA": "#fcd34d", HSA: "#2dd4bf", "529 Plan": "#38bdf8",
+  RESP: "#38bdf8", "Brokerage (Taxable)": "#c084fc", "Principal Residence": "#34d399",
 };
 
 function ageFromDob(dob: string | null): number | null {
@@ -320,6 +325,7 @@ export function InsightLedDashboard({
   const { isFrench: isFr, t } = useLanguage();
   const [ov, setOv] = useState<Overview | null>(null);
   const [nw, setNw] = useState<NWEntry[]>([]);
+  const [person, setPerson] = useState<"combined" | "primary" | "spouse">("combined");
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -384,8 +390,25 @@ export function InsightLedDashboard({
     }));
   }, [ov]);
 
+  // Household view: Combined = everything; Primary / Spouse = what they own plus half of joint accounts
+  const nwView = useMemo(() => {
+    if (person === "combined") return nw;
+    return nw
+      .map(e => {
+        const o = String(e.owner ?? "primary").toLowerCase();
+        const share = o === person ? 1 : o === "joint" ? 0.5 : 0;
+        return { ...e, value: String(safeNum(e.value) * share) };
+      })
+      .filter(e => safeNum(e.value) > 0);
+  }, [nw, person]);
+  const viewTotals = useMemo(() => {
+    const a = nwView.filter(e => e.type === "asset").reduce((s, e) => s + safeNum(e.value), 0);
+    const l = nwView.filter(e => e.type === "liability").reduce((s, e) => s + safeNum(e.value), 0);
+    return { assets: a, liabilities: l, netWorth: a - l };
+  }, [nwView]);
+
   const allocationData = useMemo(() => {
-    const assets = nw.filter((e) => e.type === "asset");
+    const assets = nwView.filter((e) => e.type === "asset");
     const totals: Record<string, number> = {};
     for (const a of assets) {
       const v = safeNum(a.value);
@@ -399,21 +422,18 @@ export function InsightLedDashboard({
         color: CATEGORY_COLORS[name] || "#a78bfa",
       }))
       .sort((a, b) => b.value - a.value);
-  }, [nw]);
+  }, [nwView]);
 
+  const INVEST_CATS = ["RRSP", "TFSA", "Non-Registered", "RRIF", "LIF", "LIRA", "RESP", "Traditional IRA", "Roth IRA", "401(k)", "Roth 401(k)", "403(b)", "SEP / SIMPLE IRA", "Brokerage (Taxable)", "HSA", "529 Plan"];
   const investedPct = useMemo(() => {
-    const totalAssets = safeNum(ov?.totalAssets);
+    const totalAssets = viewTotals.assets;
     if (totalAssets <= 0) return 0;
-    const investable = nw
-      .filter(
-        (e) =>
-          e.type === "asset" &&
-          ["RRSP", "TFSA", "Non-Registered"].includes(e.category),
-      )
+    const investable = nwView
+      .filter(e => e.type === "asset" && INVEST_CATS.includes(e.category))
       .reduce((s, e) => s + safeNum(e.value), 0);
     const pct = Math.round((investable / totalAssets) * 100);
     return Number.isFinite(pct) ? pct : 0;
-  }, [nw, ov]);
+  }, [nwView, viewTotals]);
 
   const cashFlowData = useMemo(() => {
     const monthlyIncome =
@@ -594,7 +614,7 @@ export function InsightLedDashboard({
                   {t.dashboard.currentNetWorth}
                 </h2>
                 <div className="text-3xl font-bold mt-1 tracking-tight font-mono text-[var(--text-primary)]">
-                  {formatCurrency(ov.netWorth)}
+                  {formatCurrency(person === "combined" ? ov.netWorth : viewTotals.netWorth)}
                 </div>
                 <div className="flex items-center gap-1.5 mt-2 text-[11px] text-[var(--text-tertiary)]">
                   <Info className="w-3 h-3" />
@@ -678,9 +698,19 @@ export function InsightLedDashboard({
           </div>
 
           <div className="col-span-4 fp-insightled-card p-6">
-            <h2 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-widest mb-6">
+            <div className="flex items-center justify-between gap-3 mb-6">
+            <h2 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-widest mb-0">
               {t.dashboard.assetAllocation}
             </h2>
+            {client.spouseFirstName && (
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium">
+                {([["primary", client.firstName], ["spouse", client.spouseFirstName], ["combined", "Combined"]] as const).map(([k, label]) => (
+                  <button key={k} type="button" onClick={() => setPerson(k)}
+                    className={`px-2 py-1 rounded-md transition ${person === k ? "bg-slate-800 text-white" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>
+                ))}
+              </div>
+            )}
+          </div>
             <div className="w-full relative" style={{ height: 200 }}>
               {allocationData.length === 0 ? (
                 <div className="flex items-center justify-center h-full text-xs text-[var(--text-tertiary)] text-center px-4">
@@ -862,7 +892,7 @@ export function InsightLedDashboard({
                 <div className="grid grid-cols-2 gap-3">
                   <QuickStat
                     label={t.dashboard.totalAssets}
-                    value={formatCurrency(ov.totalAssets)}
+                    value={formatCurrency(person === "combined" ? ov.totalAssets : viewTotals.assets)}
                     color="var(--accent-green)"
                   />
                   <QuickStat

@@ -136,7 +136,7 @@ export function RetirementHub({
             <PensionTab
               clientId={clientId}
               client={client}
-              person={person === "combined" ? "primary" : person}
+              person={person === "combined" ? "all" : person}
               t={t}
             />
           )}

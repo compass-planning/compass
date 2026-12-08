@@ -31,6 +31,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import Dashboard from "./pages/Dashboard";
 import Clients from "./pages/Clients";
+import CorporateClients from "./pages/CorporateClients";
+import CorporateDetail from "./pages/CorporateDetail";
 import UserManagement from "./pages/UserManagement";
 import Email from "./pages/Email";
 import Calendar from "./pages/Calendar";
@@ -106,6 +108,8 @@ function AuthenticatedRouter() {
       <Route path="/" component={Dashboard} />
       <Route path="/clients" component={Clients} />
       <Route path="/clients/:id" component={FinancialPlanning} />
+      <Route path="/corporate" component={CorporateClients} />
+      <Route path="/corporate/:id" component={CorporateDetail} />
       <Route path="/users" component={UserManagement} />
       <Route path="/email" component={Email} />
       <Route path="/calendar" component={Calendar} />

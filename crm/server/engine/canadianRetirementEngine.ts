@@ -31,7 +31,10 @@ export interface EngineInput {
   province:                Province;
 
   // Account balances TODAY (start of projection)
-  rrspBalance:             number;
+  rrspBalance:             number;   // TOTAL pre-tax registered (RRSP + RRIF + US pre-tax)
+  rrifBalance?:            number;   // subset of rrspBalance held in RRIF/LIF: CRA minimums from year 1
+  usPretaxBalance?:        number;   // subset of rrspBalance in 401(k)/Traditional IRA etc: IRS RMDs
+  usRmdStartAge?:          number;   // 73 (born before 1960) or 75
   tfsaBalance:             number;
   nonRegBalance:           number;
   nonRegTaxType:           NonRegTaxType;
@@ -128,6 +131,16 @@ const RRIF_FACTORS: Record<number, number> = {
   86: 0.08990,  87: 0.09550,  88: 0.10210,  89: 0.10990,  90: 0.11920,
   91: 0.13060,  92: 0.14490,  93: 0.16340,  94: 0.18790,
 };
+
+// IRS Uniform Lifetime Table divisors (US 401(k)/IRA RMDs)
+const US_RMD_DIVISORS: Record<number, number> = {
+  72: 27.4, 73: 26.5, 74: 25.5, 75: 24.6, 76: 23.7, 77: 22.9, 78: 22.0, 79: 21.1, 80: 20.2,
+  81: 19.4, 82: 18.5, 83: 17.7, 84: 16.8, 85: 16.0, 86: 15.2, 87: 14.4, 88: 13.7, 89: 12.9,
+  90: 12.2, 91: 11.5, 92: 10.8, 93: 10.1, 94: 9.5, 95: 8.9, 96: 8.4, 97: 7.8, 98: 7.3, 99: 6.8, 100: 6.4,
+};
+function getUsRmdRate(age: number): number {
+  return 1 / (US_RMD_DIVISORS[Math.min(100, Math.max(72, age))] ?? 6.4);
+}
 
 function getRRIFRate(age: number): number {
   if (age < 65) return 1 / Math.max(1, 90 - age);  // pre-RRIF formula
@@ -375,8 +388,9 @@ function nonRegAnnualTaxableIncome(
 
 export function runCanadianProjection(input: EngineInput): EngineResult {
   const {
-    currentAge, retirementAge, lifeExpectancy, province,
+    currentAge, retirementAge: retirementAgeInput, lifeExpectancy, province,
     rrspBalance, tfsaBalance, nonRegBalance, nonRegTaxType, nonRegAcb: initialAcb,
+    usRmdStartAge = 73,
     annualRrspContrib, annualTfsaContrib,
     desiredRetirementIncome,
     pensionAnnual, pensionStartAge, pensionIndexed,
@@ -386,6 +400,8 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
     expectedReturnPct, inflationPct,
   } = input;
 
+  // Someone already past their retirement age is retired from year 1 (never an "accumulation" phase in the past)
+  const retirementAge = Math.max(retirementAgeInput, currentAge);
   const rate = expectedReturnPct / 100;
   const infl = inflationPct      / 100;
   const currentYear = new Date().getFullYear();
@@ -396,7 +412,10 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
   const cppAdjAnnual  = cppAdjMonthly * 12;
   const oasAdjAnnual  = oasAdjMonthly * 12;
 
-  let rrsp   = rrspBalance;
+  // Split pre-tax registered money into pools: RRSP/LIRA (converts at 71), RRIF/LIF (minimums always), US pre-tax (RMDs)
+  let rrif   = Math.min(Math.max(0, input.rrifBalance ?? 0), Math.max(0, rrspBalance));
+  let usPre  = Math.min(Math.max(0, input.usPretaxBalance ?? 0), Math.max(0, rrspBalance) - rrif);
+  let rrsp   = Math.max(0, rrspBalance - rrif - usPre);
   let tfsa   = tfsaBalance;
   let nonReg = nonRegBalance;
   let acb    = initialAcb;
@@ -427,10 +446,10 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
       : age < 71 ? 'early_retirement' : 'rrif';
 
     // ── Convert RRSP to RRIF at 71 ──────────────────────────────────────────
-    if (age === 71 && !isRRIF) {
+    if (age >= 71 && !isRRIF) {
       isRRIF     = true;
-      rrifStartBal = Math.round(rrsp);
-      rrifMinY1    = Math.round(rrsp * getRRIFRate(71));
+      rrifStartBal = Math.round(rrsp + rrif);
+      rrifMinY1    = Math.round((rrsp + rrif) * getRRIFRate(Math.max(71, age)));
     }
 
     // ── Government & pension income (nominal $) ──────────────────────────────
@@ -447,7 +466,13 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
     const empNom = !isRetired ? 0 : 0;  // no employment income in retirement for projection
 
     // ── RRIF mandatory withdrawal ────────────────────────────────────────────
-    let rrifMin    = 0;
+    // Mandatory minimums apply every year, retired or not:
+    //  - RRSP/LIRA pool once converted (71+), RRIF/LIF pool always (regardless of age), US pre-tax from RMD start age
+    const minRrsp = isRRIF ? Math.min(rrsp, rrsp * getRRIFRate(age)) : 0;
+    const minRrif = Math.min(rrif, rrif * getRRIFRate(age));
+    const minUs   = age >= usRmdStartAge ? Math.min(usPre, usPre * getUsRmdRate(age)) : 0;
+    let drawRrsp = minRrsp, drawRrif = minRrif, drawUs = minUs;
+    let rrifMin    = minRrsp + minRrif + minUs;
     let rrifExtra  = 0;
     let tfsaDraw   = 0;
     let nonRegDraw = 0;
@@ -456,10 +481,6 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
     const desiredNom = isRetired ? desiredRetirementIncome * nominalMult : 0;
 
     if (isRetired) {
-      if (isRRIF) {
-        rrifMin = Math.min(rrsp, rrsp * getRRIFRate(age));  // mandatory
-      }
-
       // Total guaranteed income at this year
       const guaranteedNom = cppNom + oasNomGross + pensionNom + bridgeNom + rrifMin;
 
@@ -485,12 +506,14 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
 
         // If still short and pre-RRIF: voluntary RRSP withdrawal to cover gap
         // This models early-retirement RRSP drawdown (also reduces RRIF mass at 71)
-        if (remaining > 0 && !isRRIF && rrsp > 0) {
-          rrifExtra = Math.min(rrsp, remaining);  // reuse rrifExtra field for voluntary RRSP draw
-        }
-        // If post-RRIF and still short: additional RRIF above minimum
-        if (remaining > 0 && isRRIF && rrsp > rrifMin) {
-          rrifExtra = Math.min(rrsp - rrifMin, remaining);
+        // (extra above the mandatory minimums, taken RRSP → RRIF → US pre-tax)
+        for (const pool of ['rrsp', 'rrif', 'us'] as const) {
+          if (remaining <= 0) break;
+          const avail = pool === 'rrsp' ? rrsp - drawRrsp : pool === 'rrif' ? rrif - drawRrif : usPre - drawUs;
+          const take  = Math.min(Math.max(0, avail), remaining);
+          if (pool === 'rrsp') drawRrsp += take; else if (pool === 'rrif') drawRrif += take; else drawUs += take;
+          rrifExtra += take;
+          remaining -= take;
         }
       } else if (rrifMin > desiredGross && tfsa >= 0) {
         // Excess mandatory RRIF — park in TFSA up to annual room ($7,000 in 2024)
@@ -525,24 +548,28 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
       ? Math.min(200, Math.round((netIncome / desiredNom) * 100)) : 0;
 
     // ── Capture pre-update balances (used for retirement portfolio snapshot) ────
-    const rrspBeforeUpdate   = rrsp;
+    const rrspBeforeUpdate   = rrsp + rrif + usPre;
     const tfsaBeforeUpdate   = tfsa;
     const nonRegBeforeUpdate = nonReg;
 
     // ── Update account balances ───────────────────────────────────────────────
     if (!isRetired) {
       // Accumulation
-      rrsp   = (rrsp   + annualRrspContrib) * (1 + rate);
+      rrsp   = (Math.max(0, rrsp - drawRrsp) + annualRrspContrib) * (1 + rate);
+      rrif   = Math.max(0, rrif - drawRrif) * (1 + rate);
+      usPre  = Math.max(0, usPre - drawUs) * (1 + rate);
       tfsa   = (tfsa   + annualTfsaContrib) * (1 + rate);
       nonReg = (nonReg * (1 + rate));
     } else {
       // Retirement: apply withdrawals THEN growth
-      rrsp   = Math.max(0, rrsp - rrifTotal) * (1 + rate);
+      rrsp   = Math.max(0, rrsp - drawRrsp) * (1 + rate);
+      rrif   = Math.max(0, rrif - drawRrif) * (1 + rate);
+      usPre  = Math.max(0, usPre - drawUs) * (1 + rate);
       tfsa   = Math.max(0, tfsa - tfsaDraw)  * (1 + rate);
       nonReg = Math.max(0, nonReg - nonRegDraw) * (1 + rate);
     }
 
-    const totalPortfolio = Math.round(rrsp + tfsa + nonReg);
+    const totalPortfolio = Math.round(rrsp + rrif + usPre + tfsa + nonReg);
     lifetimeTax += totalTax;
 
     // ── Capture retirement-start metrics ─────────────────────────────────────
@@ -576,7 +603,7 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
 
     yearByYear.push({
       age, year, phase,
-      rrspBalance:   Math.round(rrsp),
+      rrspBalance:   Math.round(rrsp + rrif + usPre),
       tfsaBalance:   Math.round(tfsa),
       nonRegBalance: Math.round(nonReg),
       totalPortfolio,

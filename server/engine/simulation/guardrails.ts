@@ -104,8 +104,10 @@ export async function runGuardrailCheck(
   const allocation = input.allocation || determineAllocation(input.currentAge, input.retirementAge);
   
   // Years to retirement
-  const yearsToRetirement = input.retirementAge - input.currentAge;
-  const yearsInRetirement = input.lifeExpectancy - input.retirementAge;
+  // Already retired (current age past retirement age): no years to retirement, and retirement starts now
+  const effRetAge = Math.max(input.retirementAge, input.currentAge);
+  const yearsToRetirement = effRetAge - input.currentAge;
+  const yearsInRetirement = input.lifeExpectancy - effRetAge;
   
   // ── Accumulation Phase Simulation ────────────────────────────────────────
   

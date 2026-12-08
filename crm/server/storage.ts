@@ -209,9 +209,9 @@ export interface IStorage {
   ): Promise<AdvisorAssignment>;
   deleteAdvisorAssignment(id: number): Promise<void>;
 
-  getClients(companyId?: CompanyScope): Promise<Client[]>;
-  getClientsByAdvisor(advisorId: number): Promise<Client[]>;
-  getClientsByAdvisors(advisorIds: number[]): Promise<Client[]>;
+  getClients(companyId?: CompanyScope, type?: "personal" | "corporate"): Promise<Client[]>;
+  getClientsByAdvisor(advisorId: number, type?: "personal" | "corporate"): Promise<Client[]>;
+  getClientsByAdvisors(advisorIds: number[], type?: "personal" | "corporate"): Promise<Client[]>;
   getClient(id: number): Promise<Client | undefined>;
   createClient(client: InsertClient): Promise<Client>;
   updateClient(id: number, updates: UpdateClientRequest): Promise<Client>;
@@ -769,30 +769,31 @@ export class DatabaseStorage implements IStorage {
     await db.delete(advisorAssignments).where(eq(advisorAssignments.id, id));
   }
 
-  async getClients(companyId?: CompanyScope): Promise<Client[]> {
+  async getClients(companyId?: CompanyScope, type: "personal" | "corporate" = "personal"): Promise<Client[]> {
+    const t = eq(clients.clientType, type);
     if (typeof companyId === "number") {
       return await db
         .select()
         .from(clients)
-        .where(eq(clients.companyId, companyId));
+        .where(and(eq(clients.companyId, companyId), t));
     }
-    if (companyId === ALL_COMPANIES) return await db.select().from(clients);
+    if (companyId === ALL_COMPANIES) return await db.select().from(clients).where(t);
     return [];
   }
 
-  async getClientsByAdvisor(advisorId: number): Promise<Client[]> {
+  async getClientsByAdvisor(advisorId: number, type: "personal" | "corporate" = "personal"): Promise<Client[]> {
     return await db
       .select()
       .from(clients)
-      .where(eq(clients.advisorId, advisorId));
+      .where(and(eq(clients.advisorId, advisorId), eq(clients.clientType, type)));
   }
 
-  async getClientsByAdvisors(advisorIds: number[]): Promise<Client[]> {
+  async getClientsByAdvisors(advisorIds: number[], type: "personal" | "corporate" = "personal"): Promise<Client[]> {
     if (advisorIds.length === 0) return [];
     return await db
       .select()
       .from(clients)
-      .where(inArray(clients.advisorId, advisorIds));
+      .where(and(inArray(clients.advisorId, advisorIds), eq(clients.clientType, type)));
   }
 
   async getClient(id: number): Promise<Client | undefined> {

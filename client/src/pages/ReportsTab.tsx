@@ -115,7 +115,7 @@ export function ReportsTab({ clientId, t = translations.en, locale = 'en' }: { c
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         return `<p style="color:red;padding:20px;font-family:sans-serif;">
-          <strong>Report generation failed (${section.label}):</strong> ${(err as any).error ?? res.statusText}<br/>
+          <strong>Report generation failed (${section.label}):</strong> ${(err as any).error ?? (err as any).message ?? `HTTP ${res.status}`} (HTTP ${res.status})<br/>
           <small>Make sure the client has retirement projections and financial data entered.</small>
         </p>`;
       }

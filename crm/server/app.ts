@@ -6,6 +6,7 @@ import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { registerRoutes } from "./routes";
 import { startWorkflowAutomation } from "./services/workflowAutomation";
+import { startAiAutoScheduler } from "./aiAuto";
 import { createServer } from "http";
 import path from "path";
 import fs from "fs";
@@ -217,6 +218,7 @@ export async function createCrmApp() {
   });
 
   startWorkflowAutomation();
+  startAiAutoScheduler();
   return app;
 }
 

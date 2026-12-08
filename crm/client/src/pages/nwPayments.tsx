@@ -48,6 +48,8 @@ export interface PayFields {
   ccRate: string;
   ccPayment: string;
   ccFreq: string;
+  // Line of Credit (liability): who it is with (limit / rate / payment reuse the cc* fields)
+  institution: string;
   // RRSP / TFSA / Non-Registered: regular contribution
   contribAmount: string;
   contribFreq: string;
@@ -71,6 +73,7 @@ export const EMPTY_PAY: PayFields = {
   ccRate: "",
   ccPayment: "",
   ccFreq: "monthly",
+  institution: "",
   contribAmount: "",
   contribFreq: "monthly",
 };
@@ -79,7 +82,7 @@ export const isPropertyCat = (c?: string) =>
   c === "Principal Residence" || c === "Real Estate (other)";
 
 export const isVehicleCat = (c?: string) => c === "Vehicle";
-export const isAccountCat = (c?: string) => c === "RRSP" || c === "TFSA" || c === "Non-Registered";
+export const isAccountCat = (c?: string) => ["RRSP","LIRA","RRIF","LIF","TFSA","Non-Registered","401(k)","403(b)","Traditional IRA","Roth IRA","Roth 401(k)","SEP / SIMPLE IRA","HSA","529 Plan","Brokerage (Taxable)"].includes(c as string);
 
 const num = (v: any) => {
   const n = Number(v);
@@ -132,7 +135,7 @@ export function payFromMeta(category: string, m: any): Partial<PayFields> {
     out.mortgageMonthlyPayment =
       m.payment != null ? String(m.payment) : m.monthlyPayment != null ? String(m.monthlyPayment) : "";
     out.mortgageFreq = m.paymentFrequency ?? "monthly";
-  } else if (category === "Car Loan") {
+  } else if (isLoanCat(category)) {
     out.vehicleValue = m.vehicleValue != null ? String(m.vehicleValue) : "";
     out.financeAmount = m.financeAmount != null ? String(m.financeAmount) : "";
     out.interestRate = m.interestRate != null ? String(m.interestRate) : "";
@@ -144,7 +147,8 @@ export function payFromMeta(category: string, m: any): Partial<PayFields> {
   } else if (isAccountCat(category)) {
     out.contribAmount = m.contribution != null ? String(m.contribution) : "";
     out.contribFreq = m.contributionFrequency ?? "monthly";
-  } else if (category === "Credit Card") {
+  } else if (category === "Credit Card" || category === "Line of Credit") {
+    out.institution = m.institution != null ? String(m.institution) : "";
     out.ccLimit = m.creditLimit != null ? String(m.creditLimit) : "";
     out.ccRate = m.interestRate != null ? String(m.interestRate) : "";
     out.ccPayment =
@@ -176,7 +180,7 @@ export function applyPayMeta(m: Record<string, any>, category: string, f: Partia
       m.paymentFrequency = f.mortgageFreq || "monthly";
       m.monthlyPayment = String(r2(toMonthly(pay, f.mortgageFreq)));
     }
-  } else if (category === "Car Loan") {
+  } else if (isLoanCat(category)) {
     delete m.monthlyPayment;
     if (num(f.vehicleValue) > 0) m.vehicleValue = String(num(f.vehicleValue));
     if (num(f.financeAmount) > 0) m.financeAmount = String(num(f.financeAmount));
@@ -197,8 +201,11 @@ export function applyPayMeta(m: Record<string, any>, category: string, f: Partia
       m.contributionFrequency = f.contribFreq || "monthly";
       m.monthlyContribution = String(r2(toMonthly(c, f.contribFreq)));
     }
-  } else if (category === "Credit Card") {
+  } else if (category === "Credit Card" || category === "Line of Credit") {
     delete m.monthlyPayment;
+    if (category === "Line of Credit") {
+      if (f.institution?.trim()) m.institution = f.institution.trim(); else delete m.institution;
+    }
     if (num(f.ccLimit) > 0) m.creditLimit = String(num(f.ccLimit));
     if (f.ccRate !== "" && f.ccRate != null) m.interestRate = String(num(f.ccRate));
     const pay = num(f.ccPayment);
@@ -249,17 +256,21 @@ export function isLinkedLoan(loan: any, vehicle: { id: number; name: string }): 
   return m.linkedAssetId != null ? Number(m.linkedAssetId) === Number(vehicle.id) : m.linkedAssetName === vehicle.name;
 }
 
+/** Liabilities that carry term / rate / payment like a car loan. */
+export const isLoanCat = (c: string) => c === "Car Loan" || c === "Car Lease" || c === "Personal Loan";
+
 /** Small read-only chips shown under an entry's name. */
 export function payChips(category: string, m: any, value?: any): { key: string; text: string }[] {
   m = m ?? {};
   const chips: { key: string; text: string }[] = [];
-  if ((category === "Mortgage" || category === "Car Loan") && num(m.payment) > 0) {
+  if ((category === "Mortgage" || isLoanCat(category)) && num(m.payment) > 0) {
     chips.push({ key: "pay", text: `${money(num(m.payment))} ${freqShort(m.paymentFrequency)}` });
   }
   if (isAccountCat(category) && num(m.contribution) > 0) {
     chips.push({ key: "contrib", text: `${money(num(m.contribution))} ${freqShort(m.contributionFrequency)} contribution` });
   }
-  if (category === "Credit Card") {
+  if (category === "Credit Card" || category === "Line of Credit") {
+    if (category === "Line of Credit" && m.institution) chips.push({ key: "inst", text: String(m.institution) });
     if (num(m.creditLimit) > 0) {
       chips.push({ key: "lim", text: `Limit ${money(num(m.creditLimit))}` });
       if (num(value) > 0) chips.push({ key: "util", text: `${Math.round((num(value) / num(m.creditLimit)) * 100)}% used` });
@@ -267,8 +278,8 @@ export function payChips(category: string, m: any, value?: any): { key: string; 
     if (m.interestRate != null && m.interestRate !== "") chips.push({ key: "rate", text: `${num(m.interestRate)}%` });
     if (num(m.payment) > 0) chips.push({ key: "pay", text: `${money(num(m.payment))} ${freqShort(m.paymentFrequency)}` });
   }
-  if (category === "Car Loan") {
-    if (num(m.vehicleValue) > 0) chips.push({ key: "veh", text: `Vehicle ${money(num(m.vehicleValue))}` });
+  if (isLoanCat(category)) {
+    if (num(m.vehicleValue) > 0) chips.push({ key: "veh", text: `${category === "Personal Loan" ? "Original" : "Vehicle"} ${money(num(m.vehicleValue))}` });
     if (m.interestRate != null && m.interestRate !== "") chips.push({ key: "rate", text: `${num(m.interestRate)}%` });
     if (num(m.termMonths) > 0)
       chips.push({
@@ -447,7 +458,7 @@ export function PaymentFields({
     );
   }
 
-  if (category === "Car Loan") {
+  if (isLoanCat(category)) {
     const pay = num(f.loanPayment);
     const principal = num(f.financeAmount) || num(f.value);
     const est = estimatePayment(principal, num(f.interestRate), num(f.termMonths), f.loanFreq);
@@ -455,13 +466,13 @@ export function PaymentFields({
     return (
       <>
         <div className="flex items-center gap-1.5">
-          <span className={LBL}>Vehicle value ($):</span>
+          <span className={LBL}>{category === "Personal Loan" ? "Original loan ($):" : "Vehicle value ($):"}</span>
           <Num value={f.vehicleValue} onChange={(v) => set("vehicleValue", v)} testId="input-vehicle-value" />
         </div>
-        <div className="flex items-center gap-1.5">
+        {category !== "Personal Loan" && (<div className="flex items-center gap-1.5">
           <span className={LBL}>Finance amount ($):</span>
           <Num value={f.financeAmount} onChange={(v) => set("financeAmount", v)} testId="input-finance-amount" />
-        </div>
+        </div>)}
         <div className="flex items-center gap-1.5">
           <span className={LBL}>Interest rate (%):</span>
           <Num
@@ -585,11 +596,24 @@ export function PaymentFields({
     );
   }
 
-  if (category === "Credit Card") {
+  if (category === "Credit Card" || category === "Line of Credit") {
+    const isLoc = category === "Line of Credit";
     const pay = num(f.ccPayment);
     const util = num(f.ccLimit) > 0 && num(f.value) > 0 ? Math.round((num(f.value) / num(f.ccLimit)) * 100) : null;
     return (
       <>
+        {isLoc && (
+          <div className="flex items-center gap-1.5">
+            <span className={LBL}>Institution:</span>
+            <input
+              value={f.institution ?? ""}
+              onChange={(e) => set("institution", e.target.value)}
+              placeholder="e.g. TD Canada Trust"
+              data-testid="input-loc-institution"
+              className="h-7 w-44 text-xs border border-slate-200 rounded px-1.5 bg-white"
+            />
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           <span className={LBL}>Credit limit ($):</span>
           <Num value={f.ccLimit} onChange={(v) => set("ccLimit", v)} testId="input-cc-limit" />
@@ -604,7 +628,7 @@ export function PaymentFields({
           <Num value={f.ccRate} onChange={(v) => set("ccRate", v)} testId="input-cc-rate" className="w-20" />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className={LBL}>Payment, if any ($):</span>
+          <span className={LBL}>{isLoc ? "Minimum payment ($):" : "Payment, if any ($):"}</span>
           <Num value={f.ccPayment} onChange={(v) => set("ccPayment", v)} testId="input-cc-payment" />
           <FreqSelect value={f.ccFreq} onChange={(v) => set("ccFreq", v)} testId="select-cc-freq" />
           {pay > 0 && f.ccFreq && f.ccFreq !== "monthly" && (

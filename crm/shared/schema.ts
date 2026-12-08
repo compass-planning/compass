@@ -260,6 +260,8 @@ export const clients = pgTable("clients", {
   // Sales manager who handed this client up to someone outside their team (e.g. the GM). They keep
   // seeing it until someone else reassigns the client. Server-managed; never accepted from request bodies.
   retainedByStaffId: integer("retained_by_staff_id"),
+  // 'personal' (default) or 'corporate'. Corporate clients live in their own list; company name is stored in firstName.
+  clientType: text("client_type").notNull().default("personal"),
   firstName: text("first_name").notNull(),
   lastName: text("last_name").notNull(),
   email: text("email").notNull(),
@@ -547,6 +549,8 @@ export const retirementProjections = pgTable("retirement_projections", {
   oasStartAge: integer("oas_start_age").default(65),
   rrifConversionAge: integer("rrif_conversion_age").default(71),
   rrspBalance: numeric("rrsp_balance", { precision: 14, scale: 2 }).default("0"),
+  rrifBalance: numeric("rrif_balance", { precision: 14, scale: 2 }).default("0"),          // part of rrspBalance in RRIF/LIF (minimums always)
+  usPretaxBalance: numeric("us_pretax_balance", { precision: 14, scale: 2 }).default("0"), // part of rrspBalance in US 401(k)/IRA (RMDs)
   tfsaBalance: numeric("tfsa_balance", { precision: 14, scale: 2 }).default("0"),
   nonRegBalance: numeric("non_reg_balance", { precision: 14, scale: 2 }).default("0"),
   pensionIncome: numeric("pension_income", { precision: 14, scale: 2 }).default("0"),
@@ -564,6 +568,7 @@ export const retirementProjections = pgTable("retirement_projections", {
   // ── ported from Compass Planning ──
   planId: integer("plan_id"),
   person: text("person").default("primary"),
+  accountIds: jsonb("account_ids"), // { ids: number[], amounts: Record<id, string> } — which Net Worth accounts feed this projection
   label: text("label"),
   tfsaContributionsMade: decimal("tfsa_contributions_made", { precision: 15, scale: 2 }),
   cppMonthly: decimal("cpp_monthly", { precision: 10, scale: 2 }),
@@ -654,6 +659,9 @@ export const educationSavings = pgTable("education_savings", {
   expectedReturn: numeric("expected_return", { precision: 5, scale: 2 }).notNull().default("5"),
   estimatedCost: numeric("estimated_cost", { precision: 14, scale: 2 }).notNull().default("0"),
   accountType: text("account_type").notNull().default("RESP"),
+  planType: text("plan_type").default("individual"),
+  planGroup: text("plan_group"),
+  planOwner: text("plan_owner").default("primary"),
   notes: text("notes"),
   familyIncomeBracket: text("family_income_bracket").default("high"),
   cesgReceivedToDate: numeric("cesg_received_to_date", { precision: 14, scale: 2 }).default("0"),
@@ -692,6 +700,9 @@ export const debtEntries = pgTable("debt_entries", {
   payoffStrategy: text("payoff_strategy"),
   // Net Worth liability this credit card mirrors (server-managed)
   nwEntryId: integer("nw_entry_id"),
+  // Line of credit: who it is with and the limit (server keeps these in step with the Net Worth liability)
+  institution: text("institution"),
+  creditLimit: numeric("credit_limit", { precision: 14, scale: 2 }),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
@@ -765,7 +776,7 @@ export const cashFlowBudgets = pgTable("cash_flow_budgets", {
 export const incomeSourceTypes = [
   "employment", "self_employment", "rental", "corporate_dividend",
   "cpp", "oas", "defined_benefit_pension", "defined_contribution_pension",
-  "annuity", "other",
+  "annuity", "us_registered", "cash", "other",
 ] as const;
 export type IncomeSourceType = typeof incomeSourceTypes[number];
 
@@ -792,6 +803,9 @@ export const incomeSources = pgTable("income_sources", {
   isSurvivorBenefit: boolean("is_survivor_benefit").notNull().default(false),
   survivorPercentage: numeric("survivor_percentage", { precision: 5, scale: 2 }), // e.g. 60 = 60%
   notes: text("notes"),
+  // For us_registered / cash income: the net-worth account the money comes from
+  sourceAccountId: integer("source_account_id"),
+  sourceAccountName: text("source_account_name"),
   // 'primary' | 'spouse' when this row mirrors the client profile's annual income (server-managed)
   profileSynced: text("profile_synced"),
   createdAt: timestamp("created_at").defaultNow(),
@@ -809,6 +823,7 @@ export const aiRecommendations = pgTable("ai_recommendations", {
   content: text("content").notNull(),
   priority: text("priority").notNull().default("medium"),
   status: text("status").notNull().default("pending"),
+  source:      text("source").notNull().default("manual"), // "auto" = filed by the automatic updater
   createdAt: timestamp("created_at").defaultNow(),
   // ── ported from Compass Planning ──
   planId: integer("plan_id"),
@@ -1759,6 +1774,7 @@ export const householdExpenses = pgTable("household_expenses", {
   includeInRetirement:     boolean("include_in_retirement").default(true),
   retirementAdjustmentPct: integer("retirement_adjustment_pct").default(100),
   notes:                   text("notes"),
+  owner:                   text("owner").default("joint"),
   createdAt:               timestamp("created_at").defaultNow().notNull(),
   updatedAt:               timestamp("updated_at").defaultNow().notNull(),
 });
@@ -1781,18 +1797,18 @@ export const pensionPlans = pgTable("pension_plans", {
   pensionType:                text("pension_type").notNull().default("dbpp"),
   subscriberOwner:            text("subscriber_owner").default("primary"),
   employerName:               text("employer_name"),
-  accrualRate:                decimal("accrual_rate", { precision: 5, scale: 4 }),
+  accrualRate:                decimal("accrual_rate", { precision: 9, scale: 4 }),
   yearsOfService:             decimal("years_of_service", { precision: 5, scale: 2 }),
   projectedYearsAtRetirement: decimal("projected_years_at_retirement", { precision: 5, scale: 2 }),
   bestAverageEarnings:        decimal("best_average_earnings", { precision: 15, scale: 2 }),
   currentBalance:             decimal("current_balance", { precision: 15, scale: 2 }),
-  employerMatchPct:           decimal("employer_match_pct", { precision: 5, scale: 4 }),
+  employerMatchPct:           decimal("employer_match_pct", { precision: 9, scale: 4 }),
   retirementAge:              integer("retirement_age").default(65),
   indexingType:               text("indexing_type").default("none"),
-  indexingRate:               decimal("indexing_rate", { precision: 5, scale: 4 }),
+  indexingRate:               decimal("indexing_rate", { precision: 9, scale: 4 }),
   bridgeBenefit:              decimal("bridge_benefit", { precision: 15, scale: 2 }),
   bridgeBenefitEndAge:        integer("bridge_benefit_end_age").default(65),
-  survivorBenefitPct:         decimal("survivor_benefit_pct", { precision: 5, scale: 4 }),
+  survivorBenefitPct:         decimal("survivor_benefit_pct", { precision: 9, scale: 4 }),
   isVested:                   boolean("is_vested").default(true),
   notes:                      text("notes"),
   contributionStartAge:       integer("contribution_start_age"),
@@ -1965,3 +1981,56 @@ export const savedReports = pgTable("saved_reports", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 export type SavedReport = typeof savedReports.$inferSelect;
+
+
+// ── Corporate clients (clients.client_type = 'corporate') ──────────────────────
+export const corporateProfiles = pgTable("corporate_profiles", {
+  clientId: integer("client_id").primaryKey(),
+  legalName: text("legal_name"),
+  operatingName: text("operating_name"),
+  businessNumber: text("business_number"),
+  incorporationDate: text("incorporation_date"),
+  province: text("province"),
+  industry: text("industry"),
+  employees: integer("employees"),
+  website: text("website"),
+  address: text("address"),
+  city: text("city"),
+  postalCode: text("postal_code"),
+  status: text("status").notNull().default("active"),
+  notes: text("notes"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const corporateContacts = pgTable("corporate_contacts", {
+  id: serial("id").primaryKey(),
+  clientId: integer("client_id").notNull(),
+  name: text("name").notNull(),
+  role: text("role").notNull().default("owner"),
+  title: text("title"),
+  email: text("email"),
+  phone: text("phone"),
+  ownershipPct: numeric("ownership_pct", { precision: 6, scale: 2 }),
+  linkedClientId: integer("linked_client_id"),
+  notes: text("notes"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const corporatePolicies = pgTable("corporate_policies", {
+  id: serial("id").primaryKey(),
+  clientId: integer("client_id").notNull(),
+  policyType: text("policy_type").notNull().default("key_person"),
+  carrier: text("carrier"),
+  policyNumber: text("policy_number"),
+  insuredName: text("insured_name"),
+  coverageAmount: numeric("coverage_amount", { precision: 14, scale: 2 }),
+  premium: numeric("premium", { precision: 12, scale: 2 }),
+  premiumFrequency: text("premium_frequency").default("monthly"),
+  policyOwner: text("policy_owner"),
+  beneficiary: text("beneficiary"),
+  startDate: text("start_date"),
+  renewalDate: text("renewal_date"),
+  status: text("status").notNull().default("active"),
+  notes: text("notes"),
+  createdAt: timestamp("created_at").defaultNow(),
+});

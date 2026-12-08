@@ -166,7 +166,7 @@ const emptyPlan = (
 export function PensionTab({
   clientId,
   client,
-  person = "primary",
+  person = "all",
   t: tProp,
 }: {
   clientId: number;
@@ -181,6 +181,7 @@ export function PensionTab({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<any>(emptyPlan());
   const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   // Client record for the age used in the future-value estimate (falls back to a fetch when not passed in)
   const [fetchedClient, setFetchedClient] = useState<any>(null);
   useEffect(() => {
@@ -190,12 +191,13 @@ export function PensionTab({
   const ageClient = client ?? fetchedClient;
 
   const activePerson = person === "spouse" ? "spouse" : "primary";
-  const clientName = client?.firstName ?? "Client";
-  const spouseName = client?.spouseFirstName ?? "Spouse";
-  const hasSpouse = !!client?.spouseFirstName;
+  const clientName = ageClient?.firstName ?? "Client";
+  const spouseName = ageClient?.spouseFirstName ?? "Spouse";
+  const hasSpouse = !!ageClient?.spouseFirstName;
 
+  // "all" (standalone tab / combined view) lists every plan for the household; "primary"/"spouse" filter to one person.
   const filteredPlans = plans.filter((p) =>
-    activePerson === "primary" ? p.subscriberOwner !== "spouse" : p.subscriberOwner === "spouse"
+    person === "all" ? true : activePerson === "primary" ? p.subscriberOwner !== "spouse" : p.subscriberOwner === "spouse"
   );
 
   const load = () =>
@@ -227,16 +229,16 @@ export function PensionTab({
       }
     });
     if (updates.length > 0) Promise.all(updates).then(load);
-  }, [client?.retirementAge, client?.spouseRetirementAge]);
+  }, [ageClient?.retirementAge, ageClient?.spouseRetirementAge]);
 
   const upd = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
 
   function openNew() {
     const isPrimary = activePerson === "primary";
-    const retAge = isPrimary ? (client?.retirementAge ?? 65) : (client?.spouseRetirementAge ?? 65);
-    const rawType = isPrimary ? client?.pensionType : client?.spousePensionType;
+    const retAge = isPrimary ? (ageClient?.retirementAge ?? 65) : (ageClient?.spouseRetirementAge ?? 65);
+    const rawType = isPrimary ? ageClient?.pensionType : ageClient?.spousePensionType;
     const pType = (rawType && PENSION_TYPE_MAP[rawType]) || "dbpp";
-    const salary = isPrimary ? client?.annualIncome : client?.spouseAnnualIncome;
+    const salary = isPrimary ? ageClient?.annualIncome : ageClient?.spouseAnnualIncome;
     setEditingId(null);
     setForm(emptyPlan(activePerson, retAge, pType, salary));
     setShowForm(true);
@@ -272,6 +274,7 @@ export function PensionTab({
 
   async function save() {
     setBusy(true);
+    setSaveError(null);
     try {
       let payload = { ...form };
 
@@ -304,6 +307,8 @@ export function PensionTab({
       else await api.post(`/api/crm/clients/${clientId}/pensions`, payload);
       setShowForm(false);
       load();
+    } catch (e: any) {
+      setSaveError(e?.message || "The pension plan could not be saved");
     } finally {
       setBusy(false);
     }
@@ -1141,6 +1146,7 @@ export function PensionTab({
             </div>
 
             <div className="flex justify-end gap-3 px-6 pb-6">
+              {saveError && <p className="text-sm text-red-600 mr-auto self-center" data-testid="text-pension-save-error">{saveError}</p>}
               <button
                 onClick={() => setShowForm(false)}
                 className="px-4 py-2.5 text-sm font-semibold text-gray-500 hover:text-gray-700"

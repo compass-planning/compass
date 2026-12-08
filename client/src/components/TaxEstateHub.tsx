@@ -52,10 +52,10 @@ export function TaxEstateHub({ clientId, client, person, onPersonChange, t = tra
       >
         <div className="p-6">
   {subtab === "tax" && client?.jurisdiction === "US" && (
-    <UsTaxTab clientId={clientId} client={client} />
+    <UsTaxTab clientId={clientId} client={client} person={person} />
   )}
   {subtab === "tax" && client?.jurisdiction !== "US" && (
-    <TaxTab clientId={clientId} client={client} person={person === "combined" ? "primary" : person} t={t} />
+    <TaxTab clientId={clientId} client={client} person={person} t={t} />
   )}
   {subtab === "estate" && (
     <EstateNotesTab clientId={clientId} planId={null} client={client} />

@@ -18,7 +18,10 @@ async function request<T>(
     const err = await res.json().catch(() => ({ message: res.statusText }));
     throw new Error(err.message || res.statusText);
   }
-  return res.json();
+  // DELETE endpoints answer 204 No Content; there is no JSON body to parse.
+  if (res.status === 204 || res.headers.get("content-length") === "0") return undefined as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }
 
 export const api = {

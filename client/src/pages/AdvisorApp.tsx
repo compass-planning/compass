@@ -12,9 +12,11 @@
  *   protection, expenses, taxestate, ai, documents, fp, profile
  *   → delegate to FPApp in advisor mode with the selected client pre-loaded.
  */
+import { isNewHousehold } from "@/lib/newHousehold";
 import { useState } from "react";
 import { AdvisorSidebar, type AdvisorTab } from "./AdvisorSidebar";
 import { AdvisorSetup } from "./AdvisorSetup";
+import CorporateClients from "./CorporateClients";
 import { useAuth } from "../lib/auth";
 import FPApp, { ClientsTab } from "./App";
 
@@ -38,14 +40,14 @@ export default function AdvisorApp() {
   // ── Tab handler ───────────────────────────────────────────────────────────
   const handleTab = (tab: AdvisorTab) => {
     // "clients" always clears the active client and returns to the dashboard
-    if (tab === "clients") setSelectedClient(null);
+    if (tab === "clients" || tab === "corporate") setSelectedClient(null);
     setActiveTab(tab);
   };
 
   // ── Client selection ──────────────────────────────────────────────────────
   const handleSelectClient = (clientId: number, clientName: string) => {
     setSelectedClient({ id: clientId, name: clientName });
-    setActiveTab("overview");
+    setActiveTab(isNewHousehold(clientId) ? "profile" : "overview");   // brand-new household → straight to the profile (opens in edit mode)
   };
 
   // Selecting a client from ClientsTab (which passes a Client object)
@@ -56,7 +58,7 @@ export default function AdvisorApp() {
   // ── Content area ──────────────────────────────────────────────────────────
   let content: React.ReactNode;
 
-  if (selectedClient && activeTab !== "clients" && activeTab !== "setup") {
+  if (selectedClient && activeTab !== "clients" && activeTab !== "corporate" && activeTab !== "setup") {
     // Per-client view: delegate to the existing FPApp with advisor mode on
     content = (
       <FPApp
@@ -70,6 +72,8 @@ export default function AdvisorApp() {
         }}
       />
     );
+  } else if (activeTab === "corporate") {
+    content = <CorporateClients locale={locale} />;
   } else if (activeTab === "setup") {
     content = <AdvisorSetup />;
   } else {

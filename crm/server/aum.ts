@@ -2,7 +2,7 @@ import { db } from "./db";
 import { netWorthEntries, clientPolicies } from "@shared/schema";
 import { inArray, and, eq, or, isNull, gte, sql } from "drizzle-orm";
 
-const ACCOUNT_CATS = new Set(["RRSP", "TFSA", "Non-Registered"]);
+const ACCOUNT_CATS = new Set(["RRSP", "LIRA", "RRIF", "LIF", "TFSA", "Non-Registered"]);
 
 /** AUM = RRSP / TFSA / Non-Registered accounts flagged "managed by Advisor / Brokerage". Everything else is not AUM. */
 export function isManagedAccount(e: { type?: string | null; category?: string | null; metadata?: any }): boolean {

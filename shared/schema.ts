@@ -2,6 +2,28 @@ import { pgTable, serial, text, integer, boolean, timestamp, jsonb, decimal, rea
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
+export const incomeSources = pgTable("income_sources", {
+  id: serial("id").primaryKey(),
+  clientId: integer("client_id").notNull(),
+  owner: text("owner").notNull().default("primary"), // primary | spouse | joint
+  sourceType: text("source_type").notNull(),
+  label: text("label"),
+  annualAmount: decimal("annual_amount", { precision: 14, scale: 2 }).notNull(),
+  taxability: text("taxability").notNull().default("fully_taxable"),
+  startAge: integer("start_age"),
+  endAge: integer("end_age"),
+  indexedToInflation: boolean("indexed_to_inflation").notNull().default(false),
+  isSurvivorBenefit: boolean("is_survivor_benefit").notNull().default(false),
+  survivorPercentage: decimal("survivor_percentage", { precision: 5, scale: 2 }),
+  notes: text("notes"),
+  sourceAccountId: integer("source_account_id"),
+  sourceAccountName: text("source_account_name"),
+  profileSynced: text("profile_synced"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+export const insertIncomeSourceSchema = createInsertSchema(incomeSources).omit({ id: true, createdAt: true, profileSynced: true });
+export type IncomeSource = typeof incomeSources.$inferSelect;
+
 export const financialGoals = pgTable("financial_goals", {
   id:            serial("id").primaryKey(),
   clientId:      integer("client_id").notNull().references(() => clients.id, { onDelete: "cascade" }),
@@ -94,6 +116,8 @@ export type User = typeof users.$inferSelect;
 export const clients = pgTable("clients", {
   id:                          serial("id").primaryKey(),
   userId:                      integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  // 'personal' (default) or 'corporate' — corporate clients have their own list; company name is stored in firstName
+  clientType:                  text("client_type").notNull().default("personal"),
   firstName:                   text("first_name").notNull(),
   lastName:                    text("last_name").notNull(),
   email:                       text("email"),
@@ -163,12 +187,15 @@ export const retirementProjections = pgTable("retirement_projections", {
   clientId:                integer("client_id").notNull().references(() => clients.id, { onDelete: "cascade" }),
   planId:                  integer("plan_id"),
   person:                  text("person").default("primary"),   // "primary" | "spouse"
+  accountIds: jsonb("account_ids"), // { ids: number[], amounts: Record<id, string> } — which Net Worth accounts feed this projection
   label:                   text("label"),
   currentAge:              integer("current_age"),
   retirementAge:           integer("retirement_age"),
   lifeExpectancy:          integer("life_expectancy"),
   currentSavings:          decimal("current_savings", { precision: 15, scale: 2 }),
   rrspBalance:             decimal("rrsp_balance", { precision: 15, scale: 2 }),
+  rrifBalance:             decimal("rrif_balance", { precision: 15, scale: 2 }),         // part of rrspBalance in RRIF/LIF (minimums always)
+  usPretaxBalance:         decimal("us_pretax_balance", { precision: 15, scale: 2 }),    // part of rrspBalance in US 401(k)/IRA (RMDs)
   tfsaBalance:             decimal("tfsa_balance", { precision: 15, scale: 2 }),
   nonRegBalance:           decimal("non_reg_balance", { precision: 15, scale: 2 }),
   annualContribution:      decimal("annual_contribution", { precision: 15, scale: 2 }),
@@ -238,6 +265,9 @@ export const educationSavings = pgTable("education_savings", {
   projectedBalance:    decimal("projected_balance", { precision: 15, scale: 2 }),
   cespGrant:           decimal("cesp_grant", { precision: 10, scale: 2 }),
   accountType:         text("account_type").default("RESP"),
+  planType:            text("plan_type").default("individual"),
+  planGroup:           text("plan_group"),
+  planOwner:           text("plan_owner").default("primary"),
   notes:               text("notes"),
   createdAt:           timestamp("created_at").defaultNow().notNull(),
   updatedAt:           timestamp("updated_at").defaultNow().notNull(),
@@ -258,6 +288,8 @@ export const debtEntries = pgTable("debt_entries", {
   term:           text("term"),
   priority:       integer("priority"),
   notes:          text("notes"),
+  institution:    text("institution"),
+  creditLimit:    decimal("credit_limit", { precision: 15, scale: 2 }),
   createdAt:      timestamp("created_at").defaultNow().notNull(),
   updatedAt:      timestamp("updated_at").defaultNow().notNull(),
 });
@@ -303,6 +335,7 @@ export const aiRecommendations = pgTable("ai_recommendations", {
   content:     text("content"),
   description: text("description"),
   status:      text("status").notNull().default("pending"),
+  source:      text("source").notNull().default("manual"), // "auto" = filed by the automatic updater
   createdAt:   timestamp("created_at").defaultNow().notNull(),
   updatedAt:   timestamp("updated_at").defaultNow().notNull(),
 });
@@ -339,6 +372,7 @@ export const householdExpenses = pgTable("household_expenses", {
   includeInRetirement:     boolean("include_in_retirement").default(true),
   retirementAdjustmentPct: integer("retirement_adjustment_pct").default(100),
   notes:                   text("notes"),
+  owner:                   text("owner").default("joint"),
   createdAt:               timestamp("created_at").defaultNow().notNull(),
   updatedAt:               timestamp("updated_at").defaultNow().notNull(),
 });
@@ -429,20 +463,24 @@ export const pensionPlans = pgTable("pension_plans", {
   pensionType:                text("pension_type").notNull().default("dbpp"),
   subscriberOwner:            text("subscriber_owner").default("primary"),
   employerName:               text("employer_name"),
-  accrualRate:                decimal("accrual_rate", { precision: 5, scale: 4 }),
+  accrualRate:                decimal("accrual_rate", { precision: 9, scale: 4 }),
   yearsOfService:             decimal("years_of_service", { precision: 5, scale: 2 }),
   projectedYearsAtRetirement: decimal("projected_years_at_retirement", { precision: 5, scale: 2 }),
   bestAverageEarnings:        decimal("best_average_earnings", { precision: 15, scale: 2 }),
   currentBalance:             decimal("current_balance", { precision: 15, scale: 2 }),
-  employerMatchPct:           decimal("employer_match_pct", { precision: 5, scale: 4 }),
+  employerMatchPct:           decimal("employer_match_pct", { precision: 9, scale: 4 }),
   retirementAge:              integer("retirement_age").default(65),
   indexingType:               text("indexing_type").default("none"),
-  indexingRate:               decimal("indexing_rate", { precision: 5, scale: 4 }),
+  indexingRate:               decimal("indexing_rate", { precision: 9, scale: 4 }),
   bridgeBenefit:              decimal("bridge_benefit", { precision: 15, scale: 2 }),
   bridgeBenefitEndAge:        integer("bridge_benefit_end_age").default(65),
-  survivorBenefitPct:         decimal("survivor_benefit_pct", { precision: 5, scale: 4 }),
+  survivorBenefitPct:         decimal("survivor_benefit_pct", { precision: 9, scale: 4 }),
   isVested:                   boolean("is_vested").default(true),
   notes:                      text("notes"),
+  contributionStartAge:       integer("contribution_start_age"),
+  noLongerContributing:       boolean("no_longer_contributing").default(false),
+  avgAnnualReturn:            decimal("avg_annual_return", { precision: 5, scale: 2 }),
+  annualContribution:         decimal("annual_contribution", { precision: 15, scale: 2 }),
   createdAt:                  timestamp("created_at").defaultNow().notNull(),
   updatedAt:                  timestamp("updated_at").defaultNow().notNull(),
   });
@@ -615,3 +653,56 @@ export const supportTickets = pgTable("support_tickets", {
   updatedAt:   timestamp("updated_at").defaultNow().notNull(),
 });
 export type SupportTicket = typeof supportTickets.$inferSelect;
+
+
+// ── Corporate clients (clients.client_type = 'corporate') ──────────────────────
+export const corporateProfiles = pgTable("corporate_profiles", {
+  clientId:          integer("client_id").primaryKey().references(() => clients.id, { onDelete: "cascade" }),
+  legalName:         text("legal_name"),
+  operatingName:     text("operating_name"),
+  businessNumber:    text("business_number"),
+  incorporationDate: text("incorporation_date"),
+  province:          text("province"),
+  industry:          text("industry"),
+  employees:         integer("employees"),
+  website:           text("website"),
+  address:           text("address"),
+  city:              text("city"),
+  postalCode:        text("postal_code"),
+  status:            text("status").notNull().default("active"),
+  notes:             text("notes"),
+  updatedAt:         timestamp("updated_at").defaultNow(),
+});
+
+export const corporateContacts = pgTable("corporate_contacts", {
+  id:             serial("id").primaryKey(),
+  clientId:       integer("client_id").notNull().references(() => clients.id, { onDelete: "cascade" }),
+  name:           text("name").notNull(),
+  role:           text("role").notNull().default("owner"),
+  title:          text("title"),
+  email:          text("email"),
+  phone:          text("phone"),
+  ownershipPct:   decimal("ownership_pct", { precision: 6, scale: 2 }),
+  linkedClientId: integer("linked_client_id"),
+  notes:          text("notes"),
+  createdAt:      timestamp("created_at").defaultNow(),
+});
+
+export const corporatePolicies = pgTable("corporate_policies", {
+  id:               serial("id").primaryKey(),
+  clientId:         integer("client_id").notNull().references(() => clients.id, { onDelete: "cascade" }),
+  policyType:       text("policy_type").notNull().default("key_person"),
+  carrier:          text("carrier"),
+  policyNumber:     text("policy_number"),
+  insuredName:      text("insured_name"),
+  coverageAmount:   decimal("coverage_amount", { precision: 14, scale: 2 }),
+  premium:          decimal("premium", { precision: 12, scale: 2 }),
+  premiumFrequency: text("premium_frequency").default("monthly"),
+  policyOwner:      text("policy_owner"),
+  beneficiary:      text("beneficiary"),
+  startDate:        text("start_date"),
+  renewalDate:      text("renewal_date"),
+  status:           text("status").notNull().default("active"),
+  notes:            text("notes"),
+  createdAt:        timestamp("created_at").defaultNow(),
+});

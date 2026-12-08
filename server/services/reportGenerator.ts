@@ -14,7 +14,9 @@ function fmt(n: number, d = 0): string {
 function fmtCad(n: number): string { return `$${fmt(n)}`; }
 function v(s: any): number { return parseFloat(String(s ?? "0")) || 0; }
 
-const DEFAULT_FIRM = "Compass Planning";
+// Firm name shown on reports: the account's firm name, set per request via setReportFirm() just before generating.
+let DEFAULT_FIRM = "";
+export function setReportFirm(name?: string | null) { DEFAULT_FIRM = (name ?? "").trim(); }
 
 function htmlShell(title: string, body: string): string {
   return `<!DOCTYPE html>

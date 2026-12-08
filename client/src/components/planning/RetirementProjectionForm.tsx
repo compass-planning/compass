@@ -34,6 +34,8 @@ interface RetirementProjection {
   lifeExpectancy?: number;
   currentSavings?: string;
   rrspBalance?: string;
+  rrifBalance?: string;       // part of rrspBalance held in RRIF/LIF
+  usPretaxBalance?: string;   // part of rrspBalance held in US 401(k)/IRA
   tfsaBalance?: string;
   nonRegBalance?: string;
   annualContribution?: string;
@@ -70,6 +72,8 @@ const DEFAULTS = {
   retirementAge: 65,
   lifeExpectancy: 90,
   rrspBalance: "",
+  rrifBalance: "",
+  usPretaxBalance: "",
   tfsaBalance: "",
   tfsaContributionsMade: "",
   nonRegBalance: "",
@@ -90,11 +94,22 @@ type FormState = typeof DEFAULTS;
 
 // ── Live calculation ──────────────────────────────────────────────────────────
 
+// RRIF/LIF CRA minimum % and IRS RMD % (shared by the live calculation and the per-account boxes)
+const RRIF_PCT: Record<number, number> = { 71: 0.0528, 72: 0.0540, 73: 0.0553, 74: 0.0567, 75: 0.0582, 76: 0.0598, 77: 0.0617, 78: 0.0636, 79: 0.0658, 80: 0.0682, 81: 0.0708, 82: 0.0738, 83: 0.0771, 84: 0.0808, 85: 0.0851, 86: 0.0899, 87: 0.0955, 88: 0.1021, 89: 0.1099, 90: 0.1192, 91: 0.1306, 92: 0.1449, 93: 0.1634, 94: 0.1879 };
+export const rrifPct = (a: number) => (a < 71 ? 1 / Math.max(1, 90 - a) : RRIF_PCT[Math.min(a, 94)] ?? 0.2);
+const US_DIV: Record<number, number> = { 73: 26.5, 74: 25.5, 75: 24.6, 76: 23.7, 77: 22.9, 78: 22.0, 79: 21.1, 80: 20.2, 81: 19.4, 82: 18.5, 83: 17.7, 84: 16.8, 85: 16.0, 86: 15.2, 87: 14.4, 88: 13.7, 89: 12.9, 90: 12.2, 91: 11.5, 92: 10.8, 93: 10.1, 94: 9.5, 95: 8.9, 96: 8.4, 97: 7.8, 98: 7.3, 99: 6.8, 100: 6.4 };
+export const usPct = (a: number, rmdStart: number) => (a < rmdStart ? 0 : 1 / (US_DIV[Math.min(100, Math.max(73, a))] ?? 6.4));
+
 function calcProjection(f: FormState) {
   const age     = +f.currentAge    || 40;
-  const ret     = +f.retirementAge || 65;
+  // Already past retirement age → retired now (no negative years to retirement, no phantom growth to 71)
+  const ret     = Math.max(+f.retirementAge || 65, age);
   const life    = +f.lifeExpectancy|| 90;
-  const rrsp    = +f.rrspBalance   || 0;
+  const rrspAll = +f.rrspBalance || 0;
+  const rrifBal = Math.min(Math.max(0, +f.rrifBalance || 0), rrspAll);          // RRIF/LIF: CRA minimums from day one
+  const usBal   = Math.min(Math.max(0, +f.usPretaxBalance || 0), rrspAll - rrifBal); // US 401(k)/IRA: IRS RMDs
+  const rrsp    = rrspAll - rrifBal - usBal;                                        // RRSP/LIRA: converts to RRIF at 71
+  const rmdStart = (new Date().getFullYear() - (+f.currentAge || 40)) >= 1960 ? 75 : 73;
   const tfsa    = +f.tfsaBalance   || 0;
   const nonReg  = +f.nonRegBalance || 0;
   const contrib = +f.annualContribution || 0;
@@ -112,13 +127,15 @@ function calcProjection(f: FormState) {
   const yInRet = Math.max(1, life - ret);
 
   // Accumulate to retirement
-  let pRrsp = rrsp, pTfsa = tfsa, pNonReg = nonReg;
+  let pRrsp = rrsp, pTfsa = tfsa, pNonReg = nonReg, pRrif = rrifBal, pUs = usBal;
   for (let i = 0; i < yToRet; i++) {
-    pRrsp   = (pRrsp   + contrib) * (1 + rate);
+    pRrsp = (pRrsp + contrib) * (1 + rate);
+    pRrif = Math.max(0, pRrif * (1 - rrifPct(age + i))) * (1 + rate);   // minimums come out every year
+    pUs   = Math.max(0, pUs   * (1 - usPct(age + i, rmdStart)))   * (1 + rate);
     pTfsa   = (pTfsa   + tfsaC)  * (1 + rate);
     pNonReg =  pNonReg            * (1 + rate);
   }
-  const projRrsp   = Math.round(pRrsp);
+  const projRrsp = Math.round(pRrsp + pRrif + pUs);
   const projTfsa   = Math.round(pTfsa);
   const projNonReg = Math.round(pNonReg);
   const projTotal  = projRrsp + projTfsa + projNonReg;
@@ -166,7 +183,7 @@ function calcProjection(f: FormState) {
   // Defer RRSP withdrawals — RRSP keeps growing tax-deferred to 71, then RRIF minimums apply.
   const rrifAge = 71;
   const yearsRrspGrows = Math.max(0, rrifAge - ret); // extra RRSP growth after retirement before RRIF
-  const rrspAtRrif = Math.round(projRrsp * Math.pow(1 + rate, yearsRrspGrows));
+  const rrspAtRrif = Math.round(pRrsp * Math.pow(1 + rate, yearsRrspGrows)); // RRSP/LIRA pool only
 
   // RRIF minimum factors (CRA prescribed, age 71-95+)
   const RRIF_FACTORS: Record<number, number> = {
@@ -180,7 +197,9 @@ function calcProjection(f: FormState) {
     if (age < 71) return bal / Math.max(1, 90 - age); // formula: 1/(90-age)
     return bal * (RRIF_FACTORS[Math.min(age, 94)] ?? 0.20);
   };
-  const rrifMinYear71 = Math.round(rrifMinAtAge(71, rrspAtRrif));
+  const rrifMinYear71 = Math.round(rrifMinAtAge(Math.max(71, ret), rrspAtRrif));
+  const rrifMinAtRet = Math.round(pRrif * rrifPct(ret));                 // RRIF/LIF minimum in first retirement year
+  const usRmdFirst   = Math.round(pUs * usPct(Math.max(ret, rmdStart), rmdStart)); // first-year RMD (approx.)
 
   return {
     projTotal, projRrsp, projTfsa, projNonReg,
@@ -194,7 +213,7 @@ function calcProjection(f: FormState) {
     desiredToday: Math.round(desiredToday),
     desiredAtRet,
     rrspAtRrif,
-    rrifMinYear71,
+    rrifMinYear71, rrifBalAtRet: Math.round(pRrif), usBalAtRet: Math.round(pUs), rrifMinAtRet, usRmdFirst, rmdStart,
   };
 }
 
@@ -293,6 +312,8 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
           retirementAge:            projection.retirementAge      ?? DEFAULTS.retirementAge,
           lifeExpectancy:           projection.lifeExpectancy     ?? DEFAULTS.lifeExpectancy,
           rrspBalance:              projection.rrspBalance        ?? "",
+          rrifBalance:              (projection as any).rrifBalance ?? "",
+          usPretaxBalance:          (projection as any).usPretaxBalance ?? "",
           tfsaBalance:              projection.tfsaBalance        ?? "",
           tfsaContributionsMade:   (projection as any).tfsaContributionsMade ?? "",
           nonRegBalance:            projection.nonRegBalance      ?? "",
@@ -315,18 +336,110 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
     setF(prev => ({ ...prev, [field]: e.target.type === "number" ? e.target.value : e.target.value }));
   };
 
+  // ── Which person + which accounts this projection is built from ───────────────
+  const [personSel, setPersonSel] = useState<"primary" | "spouse">((((projection as any)?.person ?? "primary") === "spouse") ? "spouse" : "primary");
+  const [acctIds, setAcctIds] = useState<number[] | null>(() => {
+    const a = (projection as any)?.accountIds;
+    return a && Array.isArray(a.ids) ? a.ids : null;
+  });
+  const [acctAmts, setAcctAmts] = useState<Record<string, string>>(() => ((projection as any)?.accountIds?.amounts ?? {}));
+  const [acctInit, setAcctInit] = useState(false);
+  const [autoLabel, setAutoLabel] = useState<string>("");
+  const { data: nwAll = [] } = useQuery<any[]>({
+    queryKey: [`/api/clients/${clientId}/net-worth`, "proj-form"],
+    queryFn: () => apiFetch(`/api/clients/${clientId}/net-worth`),
+    enabled: !!clientId && clientId > 0,
+  });
+  const { data: clientRec } = useQuery<any>({
+    queryKey: [`/api/clients/${clientId}`, "proj-form"],
+    queryFn: () => apiFetch(`/api/clients/${clientId}`),
+    enabled: !!clientId && clientId > 0,
+  });
+  const RRSP_CATS = ["RRSP", "LIRA", "RRIF", "LIF", "401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
+  const TFSA_CATS = ["TFSA", "Roth IRA", "Roth 401(k)"];
+  const NONREG_CATS = ["Non-Registered", "Brokerage (Taxable)"];
+  const RRIF_CATS = ["RRIF", "LIF"];                                                   // always CRA minimums
+  const US_PRE_CATS = ["401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];     // IRS RMDs
+  const bucketOf = (c: string): "rrsp" | "tfsa" | "nonreg" | null =>
+    RRSP_CATS.includes(c) ? "rrsp" : TFSA_CATS.includes(c) ? "tfsa" : NONREG_CATS.includes(c) ? "nonreg" : null;
+  const shareFor = (owner: any, who: string) => {
+    const o = String(owner ?? "primary").toLowerCase();
+    return o === who ? 1 : o === "joint" ? 0.5 : 0;
+  };
+  const eligibleFor = (who: string) => nwAll.filter((e: any) => e.type !== "liability" && bucketOf(e.category) && shareFor(e.owner, who) > 0);
+  const eligible = eligibleFor(personSel);
+  const amtFor = (e: any, amts: Record<string, string>, who: string) => {
+    const v = amts[e.id];
+    return v !== undefined && v !== "" ? Number(v) || 0 : parseFloat(e.value || "0") * shareFor(e.owner, who);
+  };
+  const primaryName = clientName ?? "Primary";
+  const spouseName = clientRec?.spouseFirstName ?? "Spouse";
+  const hasSpouseRec = !!clientRec?.spouseFirstName;
+  // Push the chosen accounts into the balance + contribution fields the projection uses
+  const applyAccounts = (ids: number[], amts: Record<string, string>, who: string) => {
+    const s = { rrsp: 0, tfsa: 0, nonreg: 0 };
+    let rrspC = 0, tfsaC = 0, rrifPart = 0, usPart = 0;
+    const names: string[] = [];
+    nwAll.filter((e: any) => ids.includes(e.id)).forEach((e: any) => {
+      const b = bucketOf(e.category); if (!b) return;
+      s[b] += amtFor(e, amts, who);
+      if (b === "rrsp" && RRIF_CATS.includes(e.category)) rrifPart += amtFor(e, amts, who);
+      if (b === "rrsp" && US_PRE_CATS.includes(e.category)) usPart += amtFor(e, amts, who);
+      const mc = parseFloat(e.metadata?.monthlyContribution || "0") * 12 * shareFor(e.owner, who);
+      if (b === "rrsp") rrspC += mc; else if (b === "tfsa") tfsaC += mc;
+      names.push(e.name || e.category);
+    });
+    const label = names.length === 0 ? "" : names.length <= 2 ? names.join(" + ") : `${names.length} accounts`;
+    setF((prev: any) => ({
+      ...prev,
+      rrifBalance: String(Math.round(rrifPart)), usPretaxBalance: String(Math.round(usPart)),
+      rrspBalance: String(Math.round(s.rrsp)), tfsaBalance: String(Math.round(s.tfsa)), nonRegBalance: String(Math.round(s.nonreg)),
+      annualContribution: rrspC > 0 ? String(Math.round(rrspC)) : prev.annualContribution,
+      annualTfsaContribution: tfsaC > 0 ? String(Math.round(tfsaC)) : prev.annualTfsaContribution,
+      label: (!prev.label || prev.label === autoLabel) ? label : prev.label,
+    }));
+    setAutoLabel(label);
+  };
+  // New projection: start with every account for this person selected
+  useEffect(() => {
+    if (acctInit || projection?.id || nwAll.length === 0) return;
+    setAcctInit(true);
+    const ids = eligibleFor(personSel).map((e: any) => e.id);
+    setAcctIds(ids);
+    applyAccounts(ids, {}, personSel);
+  }, [nwAll, acctInit]); // eslint-disable-line
+  const toggleAcct = (id: number) => {
+    const cur = acctIds ?? [];
+    const ids = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+    setAcctIds(ids); applyAccounts(ids, acctAmts, personSel);
+  };
+  const setAcctAmt = (id: number, v: string) => {
+    const amts = { ...acctAmts, [id]: v };
+    setAcctAmts(amts); if (acctIds) applyAccounts(acctIds, amts, personSel);
+  };
+  const changePerson = (who: "primary" | "spouse") => {
+    setPersonSel(who);
+    setAcctAmts({});
+    const ids = eligibleFor(who).map((e: any) => e.id);
+    setAcctIds(ids); applyAccounts(ids, {}, who);
+  };
+
   const calc = useMemo(() => calcProjection(f), [f]);
 
   // ── Save mutation ───────────────────────────────────────────────────────────
   const saveMut = useMutation({
     mutationFn: async () => {
       const body: Record<string, unknown> = {
-        person:                  (projection as any)?.person ?? "primary",
+        person: personSel,
+        accountIds: acctIds ? { ids: acctIds, amounts: acctAmts } : null,
         label:                   f.label || undefined,
         currentAge:              +f.currentAge,
         retirementAge:           +f.retirementAge,
         lifeExpectancy:          +f.lifeExpectancy,
+        currentSavings:          String(Math.round((+f.rrspBalance || 0) + (+f.tfsaBalance || 0) + (+f.nonRegBalance || 0))),
         rrspBalance:             f.rrspBalance   || "0",
+        rrifBalance:             f.rrifBalance   || "0",
+        usPretaxBalance:         f.usPretaxBalance || "0",
         tfsaBalance:             f.tfsaBalance   || "0",
         tfsaContributionsMade:   f.tfsaContributionsMade || null,
         nonRegBalance:           f.nonRegBalance || "0",
@@ -380,7 +493,7 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
     {
       label: `Projected portfolio at ${f.retirementAge}`,
       value: fmt(calc.projTotal),
-      sub: `RRSP ${fmt(calc.projRrsp)} · TFSA ${fmt(calc.projTfsa)} · Non-Reg ${fmt(calc.projNonReg)}`,
+      sub: [calc.projRrsp > 0 ? `Pre-tax registered ${fmt(calc.projRrsp)}` : null, calc.projTfsa > 0 ? `Tax-free (TFSA/Roth) ${fmt(calc.projTfsa)}` : null, calc.projNonReg > 0 ? `Non-registered ${fmt(calc.projNonReg)}` : null].filter(Boolean).join(" · ") || "No accounts selected",
     },
     {
       label: t.retirement.guaranteedIncomeAtRet,
@@ -411,6 +524,37 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
     },
   ];
 
+  // ── One box per selected account (RRSP, RRIF, TFSA, 401(k), IRA …) projected to retirement ──
+  const acctBoxes = (() => {
+    const ageNow = +f.currentAge || 40;
+    const retAge = Math.max(+f.retirementAge || 65, ageNow);
+    const yrs = Math.max(0, retAge - ageNow);
+    const g = (+f.expectedReturn || 6.5) / 100;
+    const rmdStartAge = (new Date().getFullYear() - ageNow) >= 1960 ? 75 : 73;
+    const rows = acctIds
+      ? nwAll.filter((e: any) => acctIds.includes(e.id) && bucketOf(e.category))
+      : [];
+    return rows.map((e: any) => {
+      const sh = shareFor(e.owner, personSel);
+      const bal0 = amtFor(e, acctAmts, personSel);
+      const c = parseFloat(e.metadata?.monthlyContribution || "0") * 12 * sh;
+      const isRrif = RRIF_CATS.includes(e.category);
+      const isUs = US_PRE_CATS.includes(e.category);
+      let b = bal0;
+      for (let i = 0; i < yrs; i++) {
+        if (isRrif) b = Math.max(0, b * (1 - rrifPct(ageNow + i))) * (1 + g);
+        else if (isUs) b = Math.max(0, b * (1 - usPct(ageNow + i, rmdStartAge))) * (1 + g);
+        else b = (b + c) * (1 + g);
+      }
+      const note = isRrif ? `CRA minimum withdrawals every year`
+        : isUs ? `IRS RMDs from age ${rmdStartAge}`
+        : e.category === "RRSP" || e.category === "LIRA" ? `Converts to RRIF at 71`
+        : (e.category === "TFSA" || e.category === "Roth IRA" || e.category === "Roth 401(k)") ? `Tax-free`
+        : "";
+      return { id: e.id, name: e.name || e.category, category: e.category, now: bal0, atRet: Math.round(b), note, retAge };
+    });
+  })();
+
   return (
     <div className="max-w-6xl mx-auto px-6 py-6 space-y-6">
 
@@ -435,6 +579,23 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
           </div>
         ))}
       </div>
+
+      {acctBoxes.length > 0 && (
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Accounts in this projection</p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {acctBoxes.map((a: any) => (
+              <div key={a.id} className="bg-white border border-slate-200 rounded-xl p-3">
+                <p className="text-[10px] font-semibold text-blue-600 uppercase tracking-wide">{a.category}</p>
+                <p className="text-xs text-slate-500 truncate" title={a.name}>{a.name}</p>
+                <p className="text-lg font-semibold text-slate-900 mt-1">{fmt(a.atRet)}</p>
+                <p className="text-[10px] text-slate-400">at age {a.retAge} · today {fmt(a.now)}</p>
+                {a.note && <p className="text-[10px] text-slate-400 mt-0.5">{a.note}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Funding bars */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 transition-all duration-200 hover:shadow-sm">
@@ -478,6 +639,56 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
       </div>
 
       {/* ── Portfolio (collapsible) ── */}
+      {/* ── Person + accounts this projection is built from ─────────────────────── */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3" data-testid="retirement-account-picker">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <p className="text-sm font-semibold text-slate-800">Accounts in this projection</p>
+            <p className="text-[11px] text-slate-500">Pick one account or several — create separate projections to compare different accounts.</p>
+          </div>
+          {hasSpouseRec && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-500">Projection for</span>
+              <select value={personSel} onChange={(e) => changePerson(e.target.value as "primary" | "spouse")} className="border border-slate-200 rounded-lg px-2 py-1 text-sm" data-testid="select-projection-person">
+                <option value="primary">{primaryName}</option>
+                <option value="spouse">{spouseName}</option>
+              </select>
+            </div>
+          )}
+        </div>
+        {acctIds === null ? (
+          <div className="text-xs text-slate-500 flex items-center gap-3">
+            <span>Balances below were entered manually.</span>
+            <button type="button" className="text-blue-600 hover:underline" onClick={() => { const ids = eligible.map((e: any) => e.id); setAcctIds(ids); applyAccounts(ids, {}, personSel); }}>Choose accounts instead</button>
+          </div>
+        ) : (
+          <>
+            <div className="flex gap-3 text-[11px]">
+              <button type="button" className="text-blue-600 hover:underline" onClick={() => { const ids = eligible.map((e: any) => e.id); setAcctIds(ids); applyAccounts(ids, acctAmts, personSel); }}>All</button>
+              <button type="button" className="text-blue-600 hover:underline" onClick={() => { setAcctIds([]); applyAccounts([], acctAmts, personSel); }}>None</button>
+              <button type="button" className="text-slate-500 hover:underline ml-auto" onClick={() => setAcctIds(null)}>Enter balances manually</button>
+            </div>
+            {eligible.length === 0 && <p className="text-xs text-amber-600">No registered or non-registered accounts for this person in Net Worth yet.</p>}
+            <div className="space-y-1 max-h-64 overflow-y-auto">
+              {eligible.map((e: any) => (
+                <label key={e.id} className="flex items-center gap-2 text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer">
+                  <input type="checkbox" checked={acctIds.includes(e.id)} onChange={() => toggleAcct(e.id)} />
+                  <span className="flex-1 truncate">{e.name} <span className="text-[11px] text-slate-400">· {e.category} · {String(e.owner ?? "primary")}{String(e.owner).toLowerCase() === "joint" ? " (50%)" : ""}</span></span>
+                  <span className="flex items-center gap-1" onClick={(ev) => ev.preventDefault()}>
+                    <span className="text-[11px] text-slate-400">$</span>
+                    <input type="number" min="0" step="100" className="w-28 px-2 py-1 rounded-md border border-slate-200 text-xs font-mono text-right bg-white"
+                      title="Amount used — edit to override the Net Worth value"
+                      value={acctAmts[e.id] ?? Math.round(parseFloat(e.value || "0") * shareFor(e.owner, personSel))}
+                      onChange={(ev) => setAcctAmt(e.id, ev.target.value)} />
+                  </span>
+                </label>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-500">Selected: RRSP-type ${Number(f.rrspBalance || 0).toLocaleString("en-CA")} · TFSA ${Number(f.tfsaBalance || 0).toLocaleString("en-CA")} · Non-registered ${Number(f.nonRegBalance || 0).toLocaleString("en-CA")}</p>
+          </>
+        )}
+      </div>
+
       <Section title={t.netWorth.portfolio}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
@@ -576,7 +787,18 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
       {/* ── Insights ── */}
       {calc.rrspAtRrif > 0 && +f.retirementAge < 71 && (
         <div className="bg-blue-50 border border-blue-100 rounded-2xl p-5 text-sm text-blue-700">
-          RRIF conversion at age 71 · RRSP grows to {fmt(calc.rrspAtRrif)} by age 71 · First year minimum withdrawal: {fmt(calc.rrifMinYear71)}/yr (5.28%)
+          RRIF conversion at age 71 · RRSP grows to {fmt(calc.rrspAtRrif)} by age {Math.max(71, Number(f.currentAge) || 0, Number(f.retirementAge) || 0)} · First year minimum withdrawal: {fmt(calc.rrifMinYear71)}/yr ({calc.rrspAtRrif > 0 ? ((calc.rrifMinYear71 / calc.rrspAtRrif) * 100).toFixed(2) : "0.00"}%)
+        </div>
+      )}
+
+      {(calc.rrifBalAtRet > 0 || calc.usBalAtRet > 0) && (
+        <div className="bg-amber-50 border border-amber-100 rounded-2xl p-5 text-sm text-amber-800 space-y-1">
+          {calc.rrifBalAtRet > 0 && (
+            <p>RRIF/LIF accounts always pay the CRA minimum, regardless of age. Projected balance at retirement {fmt(calc.rrifBalAtRet)} · first-year minimum {fmt(calc.rrifMinAtRet)}/yr.</p>
+          )}
+          {calc.usBalAtRet > 0 && (
+            <p>US 401(k)/IRA balances are modelled with IRS required minimum distributions starting at age {calc.rmdStart}, not RRIF rules. Projected balance at retirement {fmt(calc.usBalAtRet)} · first-year RMD about {fmt(calc.usRmdFirst)}/yr. Amounts are as stored in Net Worth (CAD).</p>
+          )}
         </div>
       )}
 
@@ -624,7 +846,12 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
   const qc = useQueryClient();
   const view = (personProp ?? "primary") as "primary" | "spouse" | "combined";
   const [adding, setAdding] = useState(false);
+  const [addFor, setAddFor] = useState<"primary" | "spouse">("primary");
+  const startAdd = (who: "primary" | "spouse") => { setAddFor(who); setAdding(true); };
+  const defaultWho: "primary" | "spouse" = view === "spouse" ? "spouse" : "primary";
   const [editing, setEditing] = useState<RetirementProjection | null>(null);
+  // Switching Primary / Spouse / Combined at the top closes any open projection form so the view follows the tab
+  useEffect(() => { setAdding(false); setEditing(null); }, [view]);
   const [checkupLoading, setCheckupLoading] = useState(false);
   const [checkupError, setCheckupError] = useState<string | null>(null);
 
@@ -698,49 +925,55 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
 
   const hasSpouse = !!(clientData?.spouseFirstName);
 
-  // Build seeded defaults for primary or spouse
+  // Build seeded defaults for primary or spouse — pulled from the client profile, Net Worth accounts and Pensions
   const buildSeeds = (person: "primary" | "spouse") => {
-    if (!clientData) return {};
-    const nwSum = (category: string, owner?: string) =>
-      nwEntries.filter((e: any) => e.category === category && (!owner || e.owner === owner))
-               .reduce((s: number, e: any) => s + parseFloat(e.value || "0"), 0);
-
-    if (person === "spouse") {
-      const rrsp   = nwSum("RRSP", "primary")   + nwSum("RRSP", "joint");
-      const tfsa   = nwSum("TFSA", "primary")   + nwSum("TFSA", "joint");
-      const nonReg = nwSum(t.retirement.nonReg, "primary") + nwSum(t.retirement.nonReg, "joint");
-      const dob    = clientData.spouseDateOfBirth ? new Date(clientData.spouseDateOfBirth) : null;
-      return {
-        person:                  "spouse",
-        currentAge:              dob ? new Date().getFullYear() - dob.getFullYear() : undefined,
-        retirementAge:           clientData.spouseRetirementAge ?? undefined,
-        desiredRetirementIncome: clientData.spouseDesiredRetirementIncome ?? undefined,
-        rrspBalance:             rrsp   > 0 ? String(Math.round(rrsp))   : undefined,
-        tfsaBalance:             tfsa   > 0 ? String(Math.round(tfsa))   : undefined,
-        nonRegBalance:           nonReg > 0 ? String(Math.round(nonReg)) : undefined,
-      };
-    }
-
-    const rrsp   = nwSum("RRSP", "primary")   + nwSum("RRSP", "joint");
-    const tfsa   = nwSum("TFSA", "primary")   + nwSum("TFSA", "joint");
-    const nonReg = nwSum(t.retirement.nonReg, "primary") + nwSum(t.retirement.nonReg, "joint");
-    const pensionIncome = pensions.reduce((sum: number, p: any) => {
-      if (p.pensionType === "dbpp" && p.accrualRate && p.projectedYearsAtRetirement && p.bestAverageEarnings)
-        return sum + (Number(p.accrualRate) * Number(p.projectedYearsAtRetirement) * Number(p.bestAverageEarnings));
-      if (p.pensionType === "dcpp" && p.currentBalance)
-        return sum + Number(p.currentBalance) * 0.04;
-      return sum;
-    }, 0);
-    const dob = clientData.dateOfBirth ? new Date(clientData.dateOfBirth) : null;
+    if (!clientData) return { person };
+    const isP = person === "primary";
+    const RRSP_CATS = ["RRSP", "LIRA", "RRIF", "LIF", "401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
+    const TFSA_CATS = ["TFSA", "Roth IRA", "Roth 401(k)"];
+    const NONREG_CATS = ["Non-Registered", "Brokerage (Taxable)"];
+    // A person's accounts = what they own outright + half of anything held jointly.
+    const share = (owner: any) => {
+      const o = String(owner ?? "primary").toLowerCase();
+      return o === person ? 1 : o === "joint" ? 0.5 : 0;
+    };
+    const sumCats = (cats: string[]) =>
+      nwEntries
+        .filter((e: any) => e.type !== "liability" && cats.includes(e.category))
+        .reduce((s: number, e: any) => s + parseFloat(e.value || "0") * share(e.owner), 0);
+    // Monthly contributions entered on the Net Worth accounts, as an annual figure.
+    const contribCats = (cats: string[]) =>
+      nwEntries
+        .filter((e: any) => e.type !== "liability" && cats.includes(e.category))
+        .reduce((s: number, e: any) => s + parseFloat(e.metadata?.monthlyContribution || "0") * 12 * share(e.owner), 0);
+    const rrifSeed = sumCats(["RRIF", "LIF"]);
+    const usSeed = sumCats(["401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"]);
+    const rrsp = sumCats(RRSP_CATS), tfsa = sumCats(TFSA_CATS), nonReg = sumCats(NONREG_CATS);
+    const rrspC = contribCats(RRSP_CATS), tfsaC = contribCats(TFSA_CATS);
+    // Pension income from this person's own plans
+    const pensionIncome = pensions
+      .filter((p: any) => String(p.subscriberOwner ?? "primary").toLowerCase() === person)
+      .reduce((sum: number, p: any) => {
+        if (p.pensionType === "dbpp" && p.accrualRate && p.projectedYearsAtRetirement && p.bestAverageEarnings)
+          return sum + Number(p.accrualRate) * Number(p.projectedYearsAtRetirement) * Number(p.bestAverageEarnings);
+        if (p.pensionType === "dcpp" && p.currentBalance) return sum + Number(p.currentBalance) * 0.04;
+        return sum;
+      }, 0);
+    const dobRaw = isP ? clientData.dateOfBirth : clientData.spouseDateOfBirth;
+    const dob = dobRaw ? new Date(dobRaw) : null;
     return {
-      person:                  "primary",
-      currentAge:              dob ? new Date().getFullYear() - dob.getFullYear() : undefined,
-      retirementAge:           clientData.retirementAge ?? undefined,
-      desiredRetirementIncome: clientData.desiredRetirementIncome ?? undefined,
-      rrspBalance:             rrsp   > 0 ? String(Math.round(rrsp))   : undefined,
-      tfsaBalance:             tfsa   > 0 ? String(Math.round(tfsa))   : undefined,
-      nonRegBalance:           nonReg > 0 ? String(Math.round(nonReg)) : undefined,
-      pensionIncome:           pensionIncome > 0 ? String(Math.round(pensionIncome)) : undefined,
+      person,
+      currentAge: dob ? new Date().getFullYear() - dob.getFullYear() : undefined,
+      retirementAge: (isP ? clientData.retirementAge : clientData.spouseRetirementAge) ?? undefined,
+      desiredRetirementIncome: (isP ? clientData.desiredRetirementIncome : clientData.spouseDesiredRetirementIncome) ?? undefined,
+      rrspBalance: rrsp > 0 ? String(Math.round(rrsp)) : undefined,
+      rrifBalance: rrifSeed > 0 ? String(Math.round(rrifSeed)) : undefined,
+      usPretaxBalance: usSeed > 0 ? String(Math.round(usSeed)) : undefined,
+      tfsaBalance: tfsa > 0 ? String(Math.round(tfsa)) : undefined,
+      nonRegBalance: nonReg > 0 ? String(Math.round(nonReg)) : undefined,
+      annualContribution: rrspC > 0 ? String(Math.round(rrspC)) : undefined,
+      annualTfsaContribution: tfsaC > 0 ? String(Math.round(tfsaC)) : undefined,
+      pensionIncome: pensionIncome > 0 ? String(Math.round(pensionIncome)) : undefined,
     };
   };
 
@@ -750,7 +983,7 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
   });
 
   if (adding || editing) {
-    const person = editing ? (editing.person as "primary" | "spouse" ?? "primary") : (view === "combined" ? "primary" : view);
+    const person = editing ? (editing.person as "primary" | "spouse" ?? "primary") : addFor;
     return (
       <RetirementProjectionForm
         t={t}
@@ -800,8 +1033,13 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
           >
             {checkupLoading ? t.common.saving : t.retirement.retirementCheckup}
           </button>
-          <button onClick={() => setAdding(true)} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium">
-            {t.retirement.addProjection}
+          {view === "combined" && hasSpouse && (
+<button onClick={() => startAdd("spouse")} className="px-4 py-2 text-sm border border-blue-200 text-blue-700 rounded-lg hover:bg-blue-50 transition-colors font-medium">
++ {clientData?.spouseFirstName ?? t.common.spouse}
+</button>
+)}
+          <button onClick={() => startAdd(defaultWho)} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium">
+            {view === "combined" && hasSpouse ? `+ ${clientName ?? t.common.primary}` : t.retirement.addProjection}
           </button>
         </div>
       </div>
@@ -835,7 +1073,7 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
           <p className="text-gray-400 text-sm mb-3">
             {t.retirement.noProjectionsYet}
           </p>
-          <button onClick={() => setAdding(true)} className="text-sm text-blue-600 hover:underline">
+          <button onClick={() => startAdd(defaultWho)} className="text-sm text-blue-600 hover:underline">
             {t.retirement.createFirstProjection}
           </button>
         </div>

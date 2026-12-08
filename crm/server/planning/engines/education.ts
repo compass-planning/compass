@@ -3,7 +3,7 @@ import type { EducationInputs, EducationAnalysis, EducationChildAnalysis, RespYe
 import { CESG_ANNUAL_MAX, CESG_LIFETIME_MAX, CLB_FIRST_YEAR, CLB_SUBSEQUENT_YEAR, CLB_LIFETIME_MAX, CLB_INCOME_THRESHOLD, ANNUAL_EDUCATION_COSTS_2024, getCesgRate, CESG_ADDITIONAL_INCOME_1 } from "../data/taxData2024";
 
 export function analyzeEducation(inputs: EducationInputs): EducationAnalysis {
-  const { _province, familyIncome, children, annualContribution, expectedReturnRate, educationType, programYears } = inputs;
+  const { province, familyIncome, children, annualContribution, expectedReturnRate, educationType, programYears } = inputs;
   const cesgRate = getCesgRate(familyIncome);
   const additionalCesgRate = familyIncome <= 35000 ? 0.20 : familyIncome <= CESG_ADDITIONAL_INCOME_1 ? 0.10 : 0;
   const tuition = educationType === "university" ? ANNUAL_EDUCATION_COSTS_2024.university_tuition : educationType === "college" ? ANNUAL_EDUCATION_COSTS_2024.college_tuition : ANNUAL_EDUCATION_COSTS_2024.trades_tuition;

@@ -1,7 +1,7 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { z } from "zod";
 import { storage } from "../storage";
-import { db } from "../db";
+import { db, pool } from "../db";
 import { eq, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { children, documents, activities, insertClientSchema, advisorAssignments } from "@shared/schema";
@@ -15,6 +15,17 @@ import {
 } from "./middleware";
 
 export const clientsRouter = Router();
+
+/** When a client moves to a new advisor, their open tasks move with them (completed tasks stay as history). */
+async function reassignClientTasks(clientId: number, newAdvisorId: number | null | undefined) {
+  if (!newAdvisorId) return;
+  await pool.query(
+    `UPDATE tasks SET assigned_to_staff_id = $1, updated_at = now()
+      WHERE client_id = $2 AND status <> 'completed' AND assigned_to_staff_id IS DISTINCT FROM $1`,
+    [newAdvisorId, clientId],
+  );
+}
+
 
 // ── Clients ───────────────────────────────────────────────────────────────────
 
@@ -90,6 +101,7 @@ clientsRouter.put("/api/clients/:id", isAuthenticated, async (req: any, res) => 
       putUpdate.retainedByStaffId = await retainedByAfterAssign(await getStaffFromSession(req), (input as any).advisorId);
     }
     const client = await storage.updateClient(clientId, putUpdate);
+    if ((input as any).advisorId !== undefined && (input as any).advisorId !== existing.advisorId) await reassignClientTasks(clientId, (input as any).advisorId);
     if (oldSpouseId !== newSpouseId) {
       if (oldSpouseId) await storage.updateClient(oldSpouseId, { spouseId: null });
       if (newSpouseId) {
@@ -128,6 +140,7 @@ clientsRouter.patch("/api/clients/:id", isAuthenticated, async (req: any, res) =
       patchUpdate.retainedByStaffId = await retainedByAfterAssign(await getStaffFromSession(req), input.advisorId);
     }
     const client = await storage.updateClient(clientId, patchUpdate);
+    if (input.advisorId !== undefined && input.advisorId !== existing.advisorId) await reassignClientTasks(clientId, input.advisorId);
     await syncProfileIncome(clientId);
     res.json(redactClientForRole(callerRole, client));
   } catch (err) {
@@ -141,11 +154,11 @@ clientsRouter.patch("/api/clients/:id", isAuthenticated, async (req: any, res) =
   }
 });
 
-// Deleting a client is General Manager only.
+// Deleting a client is limited to the General Manager and Sales Managers (Sales Managers: their own team's clients, enforced by verifyClientOwnership).
 clientsRouter.delete("/api/clients/:id", isAuthenticated, denyHostUsers, async (req: any, res) => {
   const caller = await getStaffFromSession(req);
   if (!caller || !canDeleteClients(caller.role)) {
-    return res.status(403).json({ message: "Only the General Manager can delete clients" });
+    return res.status(403).json({ message: "Only the General Manager or a Sales Manager can delete clients" });
   }
   const clientId = Number(req.params.id);
   if (!Number.isInteger(clientId) || !(await verifyClientOwnership(req, res, clientId))) return;
@@ -210,7 +223,68 @@ clientsRouter.delete("/api/children/:id", isAuthenticated, denyHostUsers, async 
 clientsRouter.get("/api/clients/:clientId/documents", isAuthenticated, async (req: any, res) => {
   const clientId = Number(req.params.clientId);
   if (!(await verifyClientOwnership(req, res, clientId))) return;
-  res.json(await storage.getDocumentsByClient(clientId));
+  const docs = await storage.getDocumentsByClient(clientId);
+  const f = await pool.query("SELECT document_id, size_bytes, original_name FROM document_files WHERE client_id = $1", [clientId]);
+  const byDoc = new Map<number, { size: number; name: string }>(f.rows.map((r: any) => [r.document_id, { size: r.size_bytes, name: r.original_name }]));
+  res.json(docs.map(d => ({ ...d, hasFile: byDoc.has(d.id), fileSize: byDoc.get(d.id)?.size ?? null, uploadedName: byDoc.get(d.id)?.name ?? null })));
+});
+
+// File upload: raw bytes in the body (no multipart), metadata in the query string. Stored in Postgres (bytea) so it
+// persists across deploys without a Fly volume.
+const MAX_UPLOAD = 20 * 1024 * 1024;
+const ALLOWED_EXT = new Set(["pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "rtf", "ppt", "pptx", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "zip", "msg", "eml"]);
+const MIME_BY_EXT: Record<string, string> = {
+  pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  csv: "text/csv", txt: "text/plain", zip: "application/zip",
+};
+const safeName = (n: string) => n.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^\.+/, "").slice(0, 180) || "file";
+
+clientsRouter.post(
+  "/api/clients/:clientId/documents/upload",
+  isAuthenticated, denyHostUsers,
+  express.raw({ type: () => true, limit: MAX_UPLOAD }),
+  async (req: any, res) => {
+    try {
+      const clientId = Number(req.params.clientId);
+      if (!(await verifyClientOwnership(req, res, clientId))) return;
+      const body = req.body as Buffer;
+      if (!Buffer.isBuffer(body) || body.length === 0) return res.status(400).json({ message: "No file received" });
+      if (body.length > MAX_UPLOAD) return res.status(413).json({ message: "File is larger than 20 MB" });
+      const original = safeName(decodeURIComponent(String(req.query.name || "file")));
+      const ext = (original.split(".").pop() || "").toLowerCase();
+      if (!ALLOWED_EXT.has(ext)) return res.status(400).json({ message: `.${ext} files are not allowed` });
+      const types = ["beneficiary_change", "initial_intake", "kyc_form", "policy_application", "disclosure", "consent_form", "carrier_download", "other"];
+      const documentType = types.includes(String(req.query.documentType)) ? String(req.query.documentType) : "other";
+      const status = ["pending", "signed", "expired", "draft"].includes(String(req.query.status)) ? String(req.query.status) : "pending";
+      const title = String(req.query.title || "").trim().slice(0, 200) || original;
+      const description = String(req.query.description || "").trim().slice(0, 1000) || null;
+      const signedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.signedDate || "")) ? String(req.query.signedDate) : null;
+      const staff = await getStaffFromSession(req);
+      const doc = await storage.createDocument({ clientId, title, documentType, description, signedDate, fileName: original, status } as any);
+      await pool.query(
+        `INSERT INTO document_files (document_id, client_id, original_name, mime_type, size_bytes, data, uploaded_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [doc.id, clientId, original, MIME_BY_EXT[ext] || "application/octet-stream", body.length, body, staff?.id ?? null],
+      );
+      res.status(201).json({ ...doc, hasFile: true, fileSize: body.length, uploadedName: original });
+    } catch (err: any) {
+      if (err?.type === "entity.too.large") return res.status(413).json({ message: "File is larger than 20 MB" });
+      console.error("[documents/upload]", err);
+      res.status(500).json({ message: "Upload failed" });
+    }
+  },
+);
+
+clientsRouter.get("/api/documents/:id/file", isAuthenticated, async (req: any, res) => {
+  const id = Number(req.params.id);
+  if (!(await verifyFpRecordOwnership(req, res, documents, id))) return;
+  const r = await pool.query("SELECT original_name, mime_type, data FROM document_files WHERE document_id = $1", [id]);
+  if (!r.rows[0]) return res.status(404).json({ message: "No file attached to this document" });
+  const { original_name, mime_type, data } = r.rows[0];
+  res.setHeader("Content-Type", mime_type);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(original_name)}`);
+  res.send(data);
 });
 
 clientsRouter.post("/api/clients/:clientId/documents", isAuthenticated, async (req: any, res) => {
@@ -252,6 +326,7 @@ clientsRouter.put("/api/documents/:id", isAuthenticated, denyHostUsers, async (r
 clientsRouter.delete("/api/documents/:id", isAuthenticated, denyHostUsers, async (req: any, res) => {
   const id = Number(req.params.id);
   if (!(await verifyFpRecordOwnership(req, res, documents, id))) return;
+  await pool.query("DELETE FROM document_files WHERE document_id = $1", [id]);
   await storage.deleteDocument(id);
   res.status(204).send();
 });

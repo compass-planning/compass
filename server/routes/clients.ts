@@ -5,7 +5,7 @@ import { Router } from "express";
 import { db } from "../db/index.js";
 import { clients, financialPlans as plans } from "../../shared/schema.js";
 import { isAuthenticated, type AuthRequest } from "../auth/index.js";
-import { eq, and, ilike, or, inArray } from "drizzle-orm";
+import { eq, and, ne, ilike, or, inArray } from "drizzle-orm";
 
 const r = Router();
 r.use(isAuthenticated);
@@ -35,8 +35,8 @@ r.get("/", async (req: AuthRequest, res: Response) => {
   const effectiveIds = agentId && ids.includes(agentId) ? [agentId] : ids;
   const rows = await db.select().from(clients)
     .where(s
-      ? and(inArray(clients.userId, effectiveIds), or(ilike(clients.firstName, `%${s}%`), ilike(clients.lastName, `%${s}%`)))
-      : inArray(clients.userId, effectiveIds));
+      ? and(inArray(clients.userId, effectiveIds), ne(clients.clientType, "corporate"), or(ilike(clients.firstName, `%${s}%`), ilike(clients.lastName, `%${s}%`)))
+      : and(inArray(clients.userId, effectiveIds), ne(clients.clientType, "corporate")));
   res.json(rows);
 });
 

@@ -128,6 +128,11 @@ export default function LandingPage({ onNavigateToLogin }: LandingPageProps) {
 
       <footer className="py-8 text-center">
         <p className="text-white/25 text-sm">© {new Date().getFullYear()} Compass · Westoak Innovations</p>
+        <p className="text-white/40 text-sm mt-2">
+          <a href="/legal/privacy" className="hover:text-white/70 underline-offset-2 hover:underline">Privacy Policy</a>
+          <span className="mx-2">·</span>
+          <a href="/legal/terms" className="hover:text-white/70 underline-offset-2 hover:underline">Terms of Service</a>
+        </p>
       </footer>
     </div>
   );

@@ -1,6 +1,7 @@
 import { useState, useEffect, useContext, useCallback } from "react";
 import { NWSubtabCtx } from "../components/layout/PlanningDocFlow";
 import { api } from "../lib/api";
+import { RespPlanDialog } from "../components/RespPlanDialog";
 import { fmt$, fmtPct, cn } from "../lib/utils";
 import { Plus, Trash2, Save, X, Pencil, Mic } from "lucide-react";
 import { DrawdownTab } from "../components/planning/DrawdownTab";
@@ -22,6 +23,7 @@ import {
   applyPayMeta,
   buildLinkedMortgageMeta,
   payChips,
+  isLoanCat,
   type PayFields,
 } from "./nwPayments";
 /**
@@ -132,6 +134,9 @@ const NW_ASSET_CATS = [
   "Real Estate (other)",
   "Vehicle",
   "RRSP",
+  "LIRA",
+  "RRIF",
+  "LIF",
   "TFSA",
   "Non-Registered",
   "Cash / Bank",
@@ -144,6 +149,9 @@ const NW_ASSET_COLORS: Record<string, string> = {
   "Real Estate (other)": "#60a5fa",
   Vehicle: "#f59e0b",
   RRSP: "#34d399",
+  LIRA: "#2dd4bf",
+  RRIF: "#4ade80",
+  LIF: "#a3e635",
   TFSA: "#fbbf24",
   "Non-Registered": "#c084fc",
   "Cash / Bank": "#06b6d4",
@@ -151,10 +159,54 @@ const NW_ASSET_COLORS: Record<string, string> = {
   "Employer Stock Options": "#fb923c",
   "Other Asset": "#f43f5e",
 };
+// United States asset categories (Canadian-specific RRSP/LIRA/RRIF/LIF/TFSA/Non-Registered swapped for US account types).
+const CA_ACCOUNT_CATS = ["RRSP","LIRA","RRIF","LIF","TFSA","Non-Registered"];
+const NW_ASSET_CATS_US = ["Principal Residence","Real Estate (other)","Vehicle","401(k)","403(b)","Traditional IRA","Roth IRA","Roth 401(k)","SEP / SIMPLE IRA","HSA","529 Plan","Brokerage (Taxable)","Cash / Bank","Business","Employer Stock Options","Other Asset"];
+const US_ACCOUNT_CATS = ["401(k)","403(b)","Traditional IRA","Roth IRA","Roth 401(k)","SEP / SIMPLE IRA","HSA","529 Plan","Brokerage (Taxable)"];
+
+// ── USD→CAD: US account amounts can be entered in USD and are converted to CAD (current Bank of Canada rate) when saved ──
+const FX_URL = "/api/crm/fx/usd-cad";
+let _fxCache: { rate: number; date: string } | null = null;
+function useUsdCad(): { rate: number; date: string } {
+  const [fx, setFx] = useState(_fxCache);
+  useEffect(() => {
+    if (_fxCache) return;
+    api.get<any>(FX_URL).then((r) => { _fxCache = { rate: Number(r?.rate) || 1.37, date: String(r?.date ?? "") }; setFx(_fxCache); }).catch(() => {});
+  }, []);
+  return fx ?? { rate: 1.37, date: "default" };
+}
+const NW_ASSET_CATS_ALL: string[] = (() => {
+  const out: string[] = [];
+  for (const c of NW_ASSET_CATS) {
+    out.push(c);
+    if (c === "Non-Registered") out.push(...US_ACCOUNT_CATS);   // US accounts sit right after the Canadian ones
+  }
+  return out;
+})();
+/** <option>s for a category dropdown; assets are grouped into General / Canadian accounts / US accounts. */
+function renderCatOptions(cats: string[], grouped: boolean) {
+  if (!grouped) return cats.map(c => <option key={c}>{c}</option>);
+  const ca = cats.filter(c => CA_ACCOUNT_CATS.includes(c));
+  const us = cats.filter(c => US_ACCOUNT_CATS.includes(c));
+  const gen = cats.filter(c => !ca.includes(c) && !us.includes(c));
+  return (
+    <>
+      <optgroup label="General">{gen.map(c => <option key={c}>{c}</option>)}</optgroup>
+      <optgroup label="Canadian accounts">{ca.map(c => <option key={c}>{c}</option>)}</optgroup>
+      <optgroup label="US accounts">{us.map(c => <option key={c}>{c}</option>)}</optgroup>
+    </>
+  );
+}
+const NW_US_COLORS: Record<string, string> = {
+  "401(k)": "#34d399", "403(b)": "#2dd4bf", "Traditional IRA": "#4ade80", "Roth IRA": "#fbbf24", "Roth 401(k)": "#a3e635",
+  "SEP / SIMPLE IRA": "#38bdf8", "HSA": "#f472b6", "529 Plan": "#818cf8", "Brokerage (Taxable)": "#c084fc",
+};
 const NW_LIAB_CATS = [
   "Mortgage",
   "HELOC",
   "Car Loan",
+  "Car Lease",
+  "Personal Loan",
   "Credit Card",
   "Student Loan",
   "Line of Credit",
@@ -166,6 +218,8 @@ const DEBT_TYPES = [
   "mortgage",
   "heloc",
   "car_loan",
+  "car_lease",
+  "personal_loan",
   "credit_card",
   "student_loan",
   "line_of_credit",
@@ -574,6 +628,7 @@ type NWDraft = {
   includeInDebt: boolean;
   managedBy: string; // RRSP/TFSA/Non-Reg: who manages the account
   managedByAdvisor: boolean; // counts toward AUM
+  currency: string;           // US accounts only: "CAD" | "USD" (what the entered amount is in)
 } & PayFields;
 
 function emptyDraft(type: "asset" | "liability"): NWDraft {
@@ -591,6 +646,7 @@ function emptyDraft(type: "asset" | "liability"): NWDraft {
     monthlyPayment: "",
     respBeneficiary: "",
     holdingType: "",
+    currency: "",
      funds: [], jointWithSpouse: false,
     stockOptionType: "RSU",
     propertyType: "Family Occupied",
@@ -617,7 +673,7 @@ function ExtraFields({
   spouseName: string;
   dependants?: any[];
 }) {
-   const { ct } = useClientLocale(); const elems: React.ReactNode[] = [];
+   const { ct } = useClientLocale(); const fx = useUsdCad(); const elems: React.ReactNode[] = [];
 
   if (draft.category === "RRSP") {
     elems.push(
@@ -649,7 +705,7 @@ function ExtraFields({
     );
   }
 
-  if (["RRSP", "TFSA", "Non-Registered"].includes(draft.category)) {
+  if ([...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(draft.category)) {
     elems.push(
       <div key="holdingType" className="flex items-center gap-1.5">
         <span className="text-xs text-[var(--text-tertiary)]">Type:</span>
@@ -665,6 +721,21 @@ function ExtraFields({
         </select>
       </div>
     );
+    if (US_ACCOUNT_CATS.includes(draft.category)) {
+      elems.push(
+        <div key="currency" className="flex items-center gap-1.5">
+          <span className="text-xs text-[var(--text-tertiary)]">Amount entered in:</span>
+          <select value={draft.currency ?? ""} onChange={(e) => onChange("currency", e.target.value)} className={SELECT_CLS}>
+            <option value="">Select currency…</option>
+            <option value="CAD">CAD</option>
+            <option value="USD">USD — convert to CAD</option>
+          </select>
+          {draft.currency === "USD" && Number(draft.value) > 0 && (
+            <span className="text-[11px] text-[var(--text-tertiary)]">≈ CA${Math.round(Number(draft.value) * fx.rate).toLocaleString("en-CA")} @ {fx.rate.toFixed(4)}</span>
+          )}
+        </div>
+      );
+    }
     elems.push(
       <label
         key="managedByAdvisor"
@@ -770,7 +841,7 @@ function ExtraFields({
     );
   }
 
-  if (isPropertyCat(draft.category) || isVehicleCat(draft.category) || isAccountCat(draft.category) || draft.category === "Mortgage" || draft.category === "Car Loan" || draft.category === "Credit Card") {
+  if (isPropertyCat(draft.category) || isVehicleCat(draft.category) || isAccountCat(draft.category) || draft.category === "Mortgage" || isLoanCat(draft.category) || draft.category === "Credit Card" || draft.category === "Line of Credit") {
     elems.push(
       <div key="payments" className="flex flex-wrap items-center gap-3">
         <PaymentFields category={draft.category} f={draft} set={(k, v) => onChange(k as keyof NWDraft, v)} />
@@ -798,6 +869,7 @@ function ExtraFields({
 
 type NWEditForm = Partial<
   NWEntry & {
+  currency: string;
     isSpousal: boolean;
     rrspContributor: string;
     pensionType: string;
@@ -997,7 +1069,18 @@ const SELECT_CLS =
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const { sub: nwTab, setSub: setNwTab } = useContext(NWSubtabCtx);
+  // Canadian and US account types are both offered: clients (especially Canadians) can hold both.
+  const assetCats = NW_ASSET_CATS_ALL;
   const [editForm, setEditForm] = useState<NWEditForm>({});
+  const fx = useUsdCad();
+  function fxConvert(cat: string | undefined, f: any, raw: any): { value: any; meta: Record<string, any> } {
+    if (!US_ACCOUNT_CATS.includes(cat ?? "")) return { value: raw, meta: {} };
+    if (f?.currency === "USD") {
+      const n = Number(raw) || 0;
+      return { value: String(Math.round(n * fx.rate * 100) / 100), meta: { currency: "USD", originalAmount: n, fxRate: fx.rate, fxDate: fx.date } };
+    }
+    return { value: raw, meta: { currency: "CAD" } };
+  }
   const [voiceOpen, setVoiceOpen] = useState<null | "asset" | "liability">(null);
 
   const spouseName = client?.spouseFirstName
@@ -1013,19 +1096,34 @@ const SELECT_CLS =
     load();
   }, [clientId]);
 
-  const assets = entries.filter((e) => e.type === "asset");
-  const liabs = entries.filter((e) => e.type === "liability");
+  // Primary / Spouse / Combined view. Joint holdings appear only on the Combined tab.
+  type NWView = "primary" | "spouse" | "combined";
+  const [nwView, setNwView] = useState<NWView>("primary");
+  const hasSpouseNW = !!spouseName;
+  const view: NWView = hasSpouseNW ? nwView : "primary";
+  const shareOf = (e: NWEntry): number => {
+    if (view === "combined") return 1;
+    if (e.owner === "joint") return hasSpouseNW ? 0 : 1;   // joint items live on the Combined tab only
+    if (view === "spouse") return e.owner === "spouse" ? 1 : 0;
+    return e.owner === "spouse" ? 0 : 1;
+  };
+  const scoped = entries
+    .map(e => ({ e, k: shareOf(e) }))
+    .filter(x => x.k > 0)
+    .map(({ e, k }) => ({ ...e, value: String(Number(e.value) * k), __orig: e, __share: k } as NWEntry & { __orig: NWEntry; __share: number }));
+  const assets = scoped.filter(e => e.type === "asset");
+  const liabs  = scoped.filter(e => e.type === "liability");
   const totalA = assets.reduce((s, e) => s + Number(e.value), 0);
   const totalL = liabs.reduce((s, e) => s + Number(e.value), 0);
   const netWorth = totalA - totalL;
 
   function addDraft(type: "asset" | "liability") {
     setNwTab(type === "liability" ? "liabilities" : "assets");
-    setDrafts((d) => [...d, emptyDraft(type)]);
+    setDrafts(d => [...d, { ...emptyDraft(type), owner: view === "spouse" ? "spouse" : view === "combined" ? "joint" : "primary" }]);
   }
   function addVoiceDraft(type: "asset" | "liability", parsed: Record<string, string>) {
     const base = emptyDraft(type);
-    const cats = type === "asset" ? NW_ASSET_CATS : NW_LIAB_CATS;
+    const cats = type === "asset" ? assetCats : NW_LIAB_CATS;
     const safeFallback = type === "asset" ? "Other Asset" : "Other Liability";
     let category = base.category || safeFallback;
     if (parsed.category) {
@@ -1046,7 +1144,7 @@ const SELECT_CLS =
         mortgageMonthlyPayment:
           parsed.mortgageMonthlyPayment ??
           (category === "Mortgage" ? (parsed.monthlyPayment ?? "") : base.mortgageMonthlyPayment),
-        loanPayment: category === "Car Loan" ? (parsed.monthlyPayment ?? "") : "",
+        loanPayment: isLoanCat(category) ? (parsed.monthlyPayment ?? "") : "",
       },
     ]);
   }
@@ -1073,6 +1171,8 @@ const SELECT_CLS =
       monthlyPayment: m.monthlyPayment ?? "",
       respBeneficiary: m.respBeneficiary ?? "",
       holdingType: m.holdingType ?? "",
+      currency: m.currency ?? "CAD",
+      ...(m.currency === "USD" && m.originalAmount != null ? { value: String(m.originalAmount) } : {}),
       managedBy: m.managedBy ?? "",
       managedByAdvisor: m.managedByAdvisor === true || m.managedByAdvisor === "true",
        funds: m.funds ?? [], jointWithSpouse: e.owner === "joint",
@@ -1117,7 +1217,7 @@ const SELECT_CLS =
       if ((form as any).managedBy?.trim()) m.managedBy = (form as any).managedBy.trim();
       if ((form as any).managedByAdvisor) m.managedByAdvisor = true;
     }
-    if (["RRSP", "TFSA", "Non-Registered"].includes(cat) && form.holdingType)
+    if ([...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(cat) && form.holdingType)
        { m.holdingType = form.holdingType;
      if (form.holdingType === "Mutual Funds") {
         const funds: FundHolding[] = (form as any).funds ?? [];
@@ -1146,6 +1246,7 @@ const SELECT_CLS =
     setSaving(true);
     try {
       const m = buildMeta(editForm);
+      const _cv = fxConvert(editForm.category, editForm, editRolledValue); Object.assign(m, _cv.meta);
       let owner = editForm.owner ?? "primary";
       if (editForm.jointWithSpouse && editForm.category === "Non-Registered") owner = "joint";
        const editDisplayName = isEditMutualFunds
@@ -1156,7 +1257,7 @@ const SELECT_CLS =
         category: editForm.category,
         name:  editDisplayName ,
         owner,
-        value:  editRolledValue ,
+        value: _cv.value,
         notes: editForm.notes || null,
         metadata: Object.keys(m).length ? m : null,
       });
@@ -1226,6 +1327,7 @@ const SELECT_CLS =
   }
 
   function isDraftSavable(d: NWDraft) {
+    if (US_ACCOUNT_CATS.includes(d.category) && !d.currency) return false; // must say whether the amount is CAD or USD
     const isProperty = d.category === "Principal Residence" || d.category === "Real Estate (other)";
     if (isProperty)
       return (
@@ -1271,7 +1373,7 @@ const SELECT_CLS =
             category: d.category,
             name: propName,
             owner,
-            value: assetValue,
+            value: (() => { const c = fxConvert(d.category, d, assetValue); Object.assign(m, c.meta); return c.value; })(),
             notes: d.notes || null,
             metadata: Object.keys(m).length ? m : null,
           });
@@ -1299,7 +1401,7 @@ const SELECT_CLS =
             });
           }
           // Auto-create debt entry if checkbox checked
-          if (d.type === "liability" && d.category !== "Credit Card" && d.includeInDebt && Number(d.value || 0) > 0) {
+          if (d.type === "liability" && d.category !== "Credit Card" && d.category !== "Line of Credit" && d.includeInDebt && Number(d.value || 0) > 0) {
             await api.post(`/api/crm/clients/${clientId}/debt`, {
               name: propName,
               category: d.category,
@@ -1326,11 +1428,9 @@ const SELECT_CLS =
   }
 
   function ownerLabel(entry: NWEntry) {
-    return entry.owner === "spouse"
-      ? spouseName || "Spouse"
-      : entry.owner === "joint"
-        ? "Joint"
-        : primaryName;
+    const base = entry.owner === "spouse" ? (spouseName || "Spouse") : entry.owner === "joint" ? "Joint" : primaryName;
+    const k = (entry as any).__share;
+    return entry.owner === "joint" && k && k < 1 ? `Joint · ${Math.round(k * 100)}% share` : base;
   }
 
   function metaBadge(entry: NWEntry) {
@@ -1366,6 +1466,8 @@ const SELECT_CLS =
           AUM
         </span>
       );
+    if (m.currency === "USD" && m.originalAmount != null)
+      chips.push(<span key="fx" className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-mono" title={`Converted at ${Number(m.fxRate).toFixed(4)} on ${m.fxDate}`}>USD {Number(m.originalAmount).toLocaleString("en-CA")}</span>);
     if (m.holdingType)
       chips.push(
         <span
@@ -1417,20 +1519,27 @@ const SELECT_CLS =
 
   const isAssets = nwTab !== "liabilities";
   const activeRows = isAssets ? assets : liabs;
-  const activeCats = isAssets ? NW_ASSET_CATS : NW_LIAB_CATS;
+  const presentCats = Array.from(new Set(activeRows.map(r => r.category))).filter(c => !assetCats.includes(c));
+  const activeCats = isAssets ? [...assetCats, ...presentCats] : NW_LIAB_CATS;
   const activeDrafts = drafts.filter((d) => d.type === (isAssets ? "asset" : "liability"));
 
   // Pie chart data
-  const pieData = NW_ASSET_CATS.map((cat) => ({
-    name: cat,
-    value: assets.filter((a) => a.category === cat).reduce((s, a) => s + Number(a.value), 0),
-    color: NW_ASSET_COLORS[cat] ?? "#6b7280",
-  })).filter((d) => d.value > 0);
+  const LIAB_COLORS = ["#f87171","#fb923c","#fbbf24","#a78bfa","#60a5fa","#34d399","#f472b6","#94a3b8","#22d3ee"];
+  const pieCats = isAssets ? [...assetCats, ...presentCats] : NW_LIAB_CATS;
+  const pieData = pieCats
+    .map((cat, i) => ({
+      name: cat,
+      value: activeRows.filter(a => a.category === cat).reduce((s, a) => s + Number(a.value), 0),
+      color: isAssets ? ((NW_ASSET_COLORS[cat] ?? NW_US_COLORS[cat] ?? "#6b7280")) : LIAB_COLORS[i % LIAB_COLORS.length],
+    }))
+    .filter(d => d.value > 0);
+  const pieTotal = isAssets ? totalA : totalL;
+  const viewLabel = view === "combined" ? "Combined" : view === "spouse" ? (spouseName || "Spouse") : primaryName;
 
   const CustomTooltip = ({ active, payload }: any) => {
     if (!active || !payload?.length) return null;
     const d = payload[0].payload;
-    const pct = totalA > 0 ? (d.value / totalA) * 100 : 0;
+    const pct = pieTotal > 0 ? (d.value / pieTotal) * 100 : 0;
     return (
       <div className="rounded-lg px-3 py-2 text-xs shadow-lg bg-slate-900 border border-white/10">
         <div className="font-semibold mb-0.5" style={{ color: d.color }}>
@@ -1444,7 +1553,18 @@ const SELECT_CLS =
 
   return (
     <div className="p-6 h-full flex flex-col">
-      {/* ── Summary cards ──────────────────────────────────────────────────── */}
+      {/* ── Primary / Spouse / Combined ─────────────────────────────────────── */}
+      {hasSpouseNW && (
+        <div className="flex items-center gap-2 mb-4" data-testid="nw-view-tabs">
+          {([["primary", primaryName], ["spouse", spouseName], ["combined", "Combined"]] as [NWView, string][]).map(([k, label]) => (
+            <button key={k} type="button" onClick={() => setNwView(k)} data-testid={`nw-view-${k}`}
+              className={`px-4 py-1.5 rounded-full text-sm font-semibold border transition-colors ${view === k ? "bg-[#0c1e3a] text-white border-[#0c1e3a]" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`}>
+              {label}
+            </button>
+          ))}
+          <span className="text-xs text-slate-400 ml-2">{view === "combined" ? "Household total, including joint items" : "Joint items appear on the Combined tab only"}</span>
+        </div>
+      )}
       <div className="grid grid-cols-3 gap-4 mb-6">
         <SummaryCard
           label= {ct("netWorth.netWorth")} 
@@ -1531,9 +1651,7 @@ const SELECT_CLS =
                           onChange={(e) => updateDraft(draftIdx, "category", e.target.value)}
                           className={SELECT_CLS}
                         >
-                          {activeCats.map((c) => (
-                            <option key={c}>{c}</option>
-                          ))}
+                          {renderCatOptions(activeCats, isAssets)}
                         </select>
                       </div>
                       <div>
@@ -1603,11 +1721,11 @@ const SELECT_CLS =
                           }}
                         />
                       </div>
-                    )} {!isAssets && d.category === "Credit Card" && (
+                    )} {!isAssets && (d.category === "Credit Card" || d.category === "Line of Credit") && (
                       <p className="text-[11px] text-slate-400 mt-1" data-testid="text-card-in-debt">
-                        Credit cards are listed in the Debt tab automatically.
+                        {d.category === "Line of Credit" ? "Lines of credit" : "Credit cards"} are listed in the Debt tab automatically.
                       </p>
-                    )} {!isAssets && d.category !== "Credit Card" && (
+                    )} {!isAssets && d.category !== "Credit Card" && d.category !== "Line of Credit" && (
                       <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer mt-1">
                         <input
                           type="checkbox"
@@ -1670,9 +1788,7 @@ const SELECT_CLS =
                             }
                             className={SELECT_CLS}
                           >
-                            {activeCats.map((c) => (
-                              <option key={c}>{c}</option>
-                            ))}
+                            {renderCatOptions(activeCats, isAssets)}
                           </select>
                         </div>
                         <div>
@@ -1741,7 +1857,7 @@ const SELECT_CLS =
                         </div>
                       )} {/* Extra fields for edit */}
                       <div className="flex flex-wrap gap-3 mb-3">
-                        {["RRSP", "TFSA", "Non-Registered"].includes(editForm.category ?? "") && (
+                        {[...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(editForm.category ?? "") && (
                           <>
                             {editForm.category === "RRSP" && (
                               <>
@@ -1776,6 +1892,18 @@ const SELECT_CLS =
                                   </div>
                                 )}
                               </>
+                            )}
+                            {US_ACCOUNT_CATS.includes(editForm.category ?? "") && (
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs text-slate-400">Amount entered in:</span>
+                                <select value={editForm.currency ?? "CAD"} onChange={(ev) => setEditForm((f) => ({ ...f, currency: ev.target.value }))} className="border border-slate-200 rounded-lg px-2 py-1 text-sm">
+                                  <option value="CAD">CAD</option>
+                                  <option value="USD">USD — convert to CAD</option>
+                                </select>
+                                {editForm.currency === "USD" && Number(editForm.value) > 0 && (
+                                  <span className="text-[11px] text-slate-500">≈ CA${Math.round(Number(editForm.value) * fx.rate).toLocaleString("en-CA")} @ {fx.rate.toFixed(4)}</span>
+                                )}
+                              </div>
                             )}
                             <div className="flex items-center gap-1.5">
                               <span className="text-xs text-slate-400">Holding type:</span>
@@ -1885,8 +2013,9 @@ const SELECT_CLS =
                           isVehicleCat(editForm.category) ||
                           isAccountCat(editForm.category) ||
                           editForm.category === "Mortgage" ||
-                          editForm.category === "Car Loan" ||
-                          editForm.category === "Credit Card") && (
+                          isLoanCat(editForm.category) ||
+                          editForm.category === "Credit Card" ||
+                          editForm.category === "Line of Credit") && (
                           <PaymentFields
                             category={editForm.category ?? ""}
                             f={editForm as any}
@@ -1917,7 +2046,7 @@ const SELECT_CLS =
                     <AssetRow
                       key={e.id}
                       entry={e}
-                      onEdit={() => startEdit(e)}
+                      onEdit={() => startEdit(((e as any).__orig ?? e) as NWEntry)}
                       onDelete={() => del(e.id)}
                       ownerLabel={ownerLabel(e)}
                       metaBadge={metaBadge(e)}
@@ -1947,10 +2076,10 @@ const SELECT_CLS =
         {/* ── Right 1/3 ──────────────────────────────────────────────────── */}
         <div className="space-y-4 overflow-y-auto min-h-0 h-full">
           {/* Pie chart */}
-          {totalA > 0 && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
+          {pieTotal > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm" data-testid="nw-allocation">
               <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-4">
-                Asset Allocation
+                {isAssets ? "Asset" : "Liability"} Allocation — {viewLabel}
               </p>
               <div style={{ width: "100%", height: 180 }}>
                 <ResponsiveContainer width="100%" height="100%">
@@ -1970,7 +2099,7 @@ const SELECT_CLS =
                         <Cell key={i} fill={entry.color} stroke="transparent" />
                       ))}
                     </Pie>
-                    <Tooltip content={<CustomTooltip  totalA={totalA} />} />
+                    <Tooltip content={<CustomTooltip />} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -2020,9 +2149,12 @@ const SELECT_CLS =
               Quick Add
             </p>
             <div className="space-y-1.5">
-              {(isAssets ? NW_ASSET_CATS : NW_LIAB_CATS).map((cat) => (
+              {(isAssets ? assetCats : NW_LIAB_CATS).map((cat) => (
+                <div key={cat}>
+                {isAssets && (cat === "RRSP" || cat === "401(k)") && (
+                  <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide mt-2 mb-1 px-3">{cat === "RRSP" ? "Canadian accounts" : "US accounts"}</p>
+                )}
                 <button
-                  key={cat}
                   onClick={() => {
                     const d = emptyDraft(isAssets ? "asset" : "liability");
                     d.category = cat;
@@ -2033,11 +2165,12 @@ const SELECT_CLS =
                   {isAssets && (
                     <span
                       className="w-2 h-2 rounded-full flex-shrink-0"
-                      style={{ background: NW_ASSET_COLORS[cat] ?? "#94a3b8" }}
+                      style={{ background: NW_ASSET_COLORS[cat] ?? NW_US_COLORS[cat] ?? "#94a3b8" }}
                     />
                   )}
                   + {cat}
                 </button>
+                </div>
               ))}
             </div>
           </div>
@@ -2059,7 +2192,7 @@ const SELECT_CLS =
               key: "category",
               label: "Category",
               description: `Type of ${voiceOpen}`,
-              enum: voiceOpen === "asset" ? NW_ASSET_CATS : NW_LIAB_CATS,
+              enum: voiceOpen === "asset" ? assetCats : NW_LIAB_CATS,
             },
             { key: "name", label: "Name", description: "Description" },
             {
@@ -2262,7 +2395,7 @@ export function RetirementTab({
     const joint = netWorth.filter((e) => e.type === "asset" && e.owner === "joint");
     const hasSpouse = spouse.length > 0 || !!client?.spouseFirstName;
     const sum = (arr: any[], cat: string) =>
-      arr.filter((e) => e.category === cat).reduce((s: number, e: any) => s + Number(e.value), 0);
+      arr.filter((e) => (cat === "RRSP" ? ["RRSP","LIRA","RRIF","LIF"].includes(e.category) : e.category === cat)).reduce((s: number, e: any) => s + Number(e.value), 0);
     const pRrsp = sum(primary, "RRSP") + sum(joint, "RRSP") / 2;
     const pTfsa = sum(primary, "TFSA") + sum(joint, "TFSA") / 2;
     const pNonReg = sum(primary, "Non-Registered") + sum(joint, "Non-Registered") / 2;
@@ -3141,6 +3274,7 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
     }
   }
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   function addVoiceDraft(parsed: Record<string, string>) {
     setDrafts((d) => [
       ...d,
@@ -3228,10 +3362,11 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
               <Mic className="w-3.5 h-3.5" /> Voice
             </button>
             <button
-              onClick={addDraft}
+              onClick={() => setPlanOpen(true)}
+              data-testid="button-add-resp-plan"
               className="flex items-center gap-2 px-4 py-2 rounded-full bg-gradient-to-r from-[var(--accent-cyan)] to-[var(--accent-blue)] text-[var(--bg-base)] text-sm font-semibold hover:opacity-90 transition-opacity"
             >
-              <Plus className="w-4 h-4" /> Add Child
+              <Plus className="w-4 h-4" /> Add RESP Plan
             </button>
           </div>
         </div>
@@ -3410,6 +3545,10 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
         </table>
       </div>
 
+      {planOpen && (
+        <RespPlanDialog clientId={clientId} client={client} apiBase="/api/crm" onClose={() => setPlanOpen(false)} onSaved={() => { load(); }} />
+      )}
+
       {/* Save / discard */}
       {drafts.length > 0 && (
         <div className="flex justify-end gap-2 mt-4">
@@ -3454,11 +3593,14 @@ interface DebtEntry {
   debtEntryId?: number | null;
   nwEntryId?: number | null;
   creditLimit?: number | null;
+  institution?: string | null;
   source?: string;
 }
 type DebtDraft = {
   name: string;
   type: string;
+  institution: string;
+  creditLimit: string;
   balance: string;
   interestRate: string;
   minimumPayment: string;
@@ -3468,6 +3610,8 @@ type DebtDraft = {
 const emptyDebt = (): DebtDraft => ({
   name: "",
   type: "credit_card",
+  institution: "",
+  creditLimit: "",
   balance: "",
   interestRate: "",
   minimumPayment: "",
@@ -3495,7 +3639,16 @@ export function DebtTab({ clientId }: { clientId: number }) {
     if (!valid.length) return;
     setSaving(true);
     try {
-      await Promise.all(valid.map((d) => api.post(`/api/crm/clients/${clientId}/debt`, d)));
+      await Promise.all(
+        valid.map((d) => {
+          // Institution and credit limit only apply to a line of credit.
+          const { institution, creditLimit, ...rest } = d;
+          return api.post(
+            `/api/crm/clients/${clientId}/debt`,
+            d.type === "line_of_credit" ? { ...rest, institution, ...(creditLimit ? { creditLimit } : {}) } : rest,
+          );
+        }),
+      );
       setDrafts([]);
       await load();
     } finally {
@@ -3543,6 +3696,7 @@ export function DebtTab({ clientId }: { clientId: number }) {
               <tr>
                 <TH>Name</TH>
                 <TH>Type</TH>
+                <TH>Institution / Limit ($)</TH>
                 <TH>Balance ($)</TH>
                 <TH>Rate (%)</TH>
                 <TH>Min Payment ($)</TH>
@@ -3566,6 +3720,25 @@ export function DebtTab({ clientId }: { clientId: number }) {
                       onChange={(v) => updateDraft(i, "type", v)}
                       options={DEBT_TYPES}
                     />
+                  </TD>
+                  <TD>
+                    {d.type === "line_of_credit" ? (
+                      <div className="flex gap-1">
+                        <InlineInput
+                          value={d.institution}
+                          onChange={(v) => updateDraft(i, "institution", v)}
+                          placeholder="Institution"
+                        />
+                        <InlineInput
+                          value={d.creditLimit}
+                          onChange={(v) => updateDraft(i, "creditLimit", v)}
+                          type="number"
+                          placeholder="Limit"
+                        />
+                      </div>
+                    ) : (
+                      <span className="text-xs text-gray-300">—</span>
+                    )}
                   </TD>
                   <TD>
                     <InlineInput
@@ -3650,6 +3823,13 @@ export function DebtTab({ clientId }: { clientId: number }) {
                 <tr key={d.id} className="hover:bg-gray-50">
                   <TD>
                     <span className="font-medium text-gray-800">{d.name}</span>
+                    {(d.institution || (d.creditLimit ?? 0) > 0) && (
+                      <div className="text-[11px] text-gray-400" data-testid={`text-debt-loc-${d.id}`}>
+                        {d.institution}
+                        {d.institution && (d.creditLimit ?? 0) > 0 ? " · " : ""}
+                        {(d.creditLimit ?? 0) > 0 ? `Limit ${fmt$(d.creditLimit)}` : ""}
+                      </div>
+                    )}
                   </TD>
                   <TD>
                     <span className="bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full">

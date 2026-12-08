@@ -4,9 +4,21 @@
  * — all support adding multiple rows before saving
  */
 import { toast } from "@/hooks/use-toast";
+import {
+  PaymentFields,
+  EMPTY_PAY,
+  isPropertyCat,
+  payFromMeta,
+  applyPayMeta,
+  buildLinkedMortgageMeta,
+  payChips,
+  isLoanCat,
+  type PayFields,
+} from "./nwPayments";
 import { useState, useEffect, useContext, useCallback } from "react";
 import { NWSubtabCtx } from "../components/layout/PlanningDocFlow";
 import { api } from "../lib/api";
+import { RespPlanDialog } from "../components/RespPlanDialog";
 import { fmt$, fmtPct, cn } from "../lib/utils";
 import { Plus, Trash2, Save, X, Pencil, Mic } from "lucide-react";
 import { DrawdownTab } from "../components/planning/DrawdownTab";
@@ -56,11 +68,14 @@ function InlineSelect({ value, onChange, options }: { value: string; onChange: (
 const PROVINCES = ["AB","BC","MB","NB","NL","NS","NT","NU","ON","PE","QC","SK","YT"];
 // Note: Pension lives in the Retirement Hub (Pension sub-tab); RESP lives in the
 // Net Worth → Education sub-tab. They are intentionally absent from the Assets list.
-const NW_ASSET_CATS = ["Principal Residence","Real Estate (other)","RRSP","TFSA","Non-Registered","Cash / Bank","Business","Employer Stock Options","Other Asset"];
+const NW_ASSET_CATS = ["Principal Residence","Real Estate (other)","RRSP","LIRA","RRIF","LIF","TFSA","Non-Registered","Cash / Bank","Business","Employer Stock Options","Other Asset"];
 const NW_ASSET_COLORS: Record<string, string> = {
   "Principal Residence":     "#22d3ee",
   "Real Estate (other)":     "#60a5fa",
   "RRSP":                    "#34d399",
+  "LIRA":                    "#2dd4bf",
+  "RRIF":                    "#4ade80",
+  "LIF":                     "#a3e635",
   "TFSA":                    "#fbbf24",
   "Non-Registered":          "#c084fc",
   "Cash / Bank":             "#06b6d4",
@@ -68,10 +83,53 @@ const NW_ASSET_COLORS: Record<string, string> = {
   "Employer Stock Options":  "#fb923c",
   "Other Asset":             "#f43f5e",
 };
-const NW_LIAB_CATS = ["Mortgage","HELOC","Car Loan","Credit Card","Student Loan","Line of Credit","Property Taxes Owing","Personal Taxes Owing","Other Liability"];
-const DEBT_TYPES    = ["mortgage","heloc","car_loan","credit_card","student_loan","line_of_credit","other"];
+// United States asset categories (Canadian-specific RRSP/LIRA/RRIF/LIF/TFSA/Non-Registered swapped for US account types).
+const CA_ACCOUNT_CATS = ["RRSP","LIRA","RRIF","LIF","TFSA","Non-Registered"];
+const NW_ASSET_CATS_US = ["Principal Residence","Real Estate (other)","Vehicle","401(k)","403(b)","Traditional IRA","Roth IRA","Roth 401(k)","SEP / SIMPLE IRA","HSA","529 Plan","Brokerage (Taxable)","Cash / Bank","Business","Employer Stock Options","Other Asset"];
+const US_ACCOUNT_CATS = ["401(k)","403(b)","Traditional IRA","Roth IRA","Roth 401(k)","SEP / SIMPLE IRA","HSA","529 Plan","Brokerage (Taxable)"];
+const NW_ASSET_CATS_ALL: string[] = (() => {
+  const out: string[] = [];
+  for (const c of NW_ASSET_CATS) {
+    out.push(c);
+    if (c === "Non-Registered") out.push(...US_ACCOUNT_CATS);   // US accounts sit right after the Canadian ones
+  }
+  return out;
+})();
+/** <option>s for a category dropdown; assets are grouped into General / Canadian accounts / US accounts. */
+function renderCatOptions(cats: string[], grouped: boolean) {
+  if (!grouped) return cats.map(c => <option key={c}>{c}</option>);
+  const ca = cats.filter(c => CA_ACCOUNT_CATS.includes(c));
+  const us = cats.filter(c => US_ACCOUNT_CATS.includes(c));
+  const gen = cats.filter(c => !ca.includes(c) && !us.includes(c));
+  return (
+    <>
+      <optgroup label="General">{gen.map(c => <option key={c}>{c}</option>)}</optgroup>
+      <optgroup label="Canadian accounts">{ca.map(c => <option key={c}>{c}</option>)}</optgroup>
+      <optgroup label="US accounts">{us.map(c => <option key={c}>{c}</option>)}</optgroup>
+    </>
+  );
+}
+const NW_US_COLORS: Record<string, string> = {
+  "401(k)": "#34d399", "403(b)": "#2dd4bf", "Traditional IRA": "#4ade80", "Roth IRA": "#fbbf24", "Roth 401(k)": "#a3e635",
+  "SEP / SIMPLE IRA": "#38bdf8", "HSA": "#f472b6", "529 Plan": "#818cf8", "Brokerage (Taxable)": "#c084fc",
+};
+const NW_LIAB_CATS = ["Mortgage","HELOC","Car Loan","Car Lease","Personal Loan","Credit Card","Student Loan","Line of Credit","Property Taxes Owing","Personal Taxes Owing","Other Liability"];
+const DEBT_TYPES    = ["mortgage","heloc","car_loan","car_lease","personal_loan","credit_card","student_loan","line_of_credit","other"];
 const PENSION_TYPES = ["DBPP","DCPP","Self-Directed","Matching Contributions"];
-const HOLDING_TYPES = ["Mutual Funds","Stock","GIC","Annuity"];
+const HOLDING_TYPES = ["Mutual Funds","Segregated Funds","Stock","GIC","Annuity"];
+const isAccountCat = (c?: string) => [...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(c as string);
+
+// ── USD→CAD: US account amounts can be entered in USD and are converted to CAD (current Bank of Canada rate) when saved ──
+const FX_URL = "/api/fx/usd-cad";
+let _fxCache: { rate: number; date: string } | null = null;
+function useUsdCad(): { rate: number; date: string } {
+  const [fx, setFx] = useState(_fxCache);
+  useEffect(() => {
+    if (_fxCache) return;
+    api.get<any>(FX_URL).then((r) => { _fxCache = { rate: Number(r?.rate) || 1.37, date: String(r?.date ?? "") }; setFx(_fxCache); }).catch(() => {});
+  }, []);
+  return fx ?? { rate: 1.37, date: "default" };
+}
 
 // ── Canadian Mutual Funds — curated list by fund family ───────────────────────
 // Phase 2: add fundCode to each entry and auto-fetch NAV from Fund Library API
@@ -421,7 +479,10 @@ type NWDraft = {
   mortgageBalance: string;       // For Principal Residence / Real Estate (other) — auto-creates a linked Mortgage liability
   mortgageMonthlyPayment: string;
   includeInDebt: boolean;
-};
+  managedBy: string;            // RRSP/TFSA/Non-Reg: who manages the account
+  managedByAdvisor: boolean;    // counts toward AUM
+  currency: string;           // US accounts only: "CAD" | "USD" (what the entered amount is in)
+} & PayFields;
 
 function emptyDraft(type: "asset"|"liability"): NWDraft {
   return {
@@ -432,6 +493,7 @@ function emptyDraft(type: "asset"|"liability"): NWDraft {
     monthlyPayment: "",
     respBeneficiary: "",
     holdingType: "",
+    currency: "",
     funds: [],
     jointWithSpouse: false,
     stockOptionType: "RSU",
@@ -439,14 +501,15 @@ function emptyDraft(type: "asset"|"liability"): NWDraft {
     purchasePrice: "",
     rentalIncome: "",
     rentalExpenses: "",
-    mortgageBalance: "",
-    mortgageMonthlyPayment: "",
     includeInDebt: false,
+    managedBy: "",
+    managedByAdvisor: false,
+    ...EMPTY_PAY,
   };
 }
 
 function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDraft; onChange: (k: keyof NWDraft, v: any) => void; spouseName: string; dependants?: any[] }) {
-  const { ct } = useClientLocale();
+  const { ct } = useClientLocale(); const fx = useUsdCad();
   const elems: React.ReactNode[] = [];
 
   if (draft.category === "RRSP") {
@@ -470,7 +533,7 @@ function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDra
     );
   }
 
-  if (["RRSP","TFSA","Non-Registered"].includes(draft.category)) {
+  if ([...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(draft.category)) {
     elems.push(
       <div key="holdingType" className="flex items-center gap-1.5">
         <span className="text-xs text-[var(--text-tertiary)]">Type:</span>
@@ -479,6 +542,28 @@ function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDra
           {HOLDING_TYPES.map(t => <option key={t}>{t}</option>)}
         </select>
       </div>
+    );
+    if (US_ACCOUNT_CATS.includes(draft.category)) {
+      elems.push(
+        <div key="currency" className="flex items-center gap-1.5">
+          <span className="text-xs text-[var(--text-tertiary)]">Amount entered in:</span>
+          <select value={draft.currency ?? ""} onChange={(e) => onChange("currency", e.target.value)} className={SELECT_CLS}>
+            <option value="">Select currency…</option>
+            <option value="CAD">CAD</option>
+            <option value="USD">USD — convert to CAD</option>
+          </select>
+          {draft.currency === "USD" && Number(draft.value) > 0 && (
+            <span className="text-[11px] text-[var(--text-tertiary)]">≈ CA${Math.round(Number(draft.value) * fx.rate).toLocaleString("en-CA")} @ {fx.rate.toFixed(4)}</span>
+          )}
+        </div>
+      );
+    }
+    elems.push(
+      <label key="managedByAdvisor" className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer" title="Managed accounts count toward AUM">
+        <input type="checkbox" checked={!!draft.managedByAdvisor} onChange={e => onChange("managedByAdvisor", e.target.checked)}
+          data-testid="checkbox-managed-by-advisor" className="w-3.5 h-3.5 rounded accent-[var(--accent-cyan)]" />
+        Managed by Advisor / Brokerage
+      </label>
     );
   }
 
@@ -504,24 +589,6 @@ function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDra
     );
   }
 
-  if (draft.category === "Principal Residence") {
-    elems.push(
-      <div key="realestate-pr" className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs text-[var(--text-tertiary)]">Mortgage balance ($):</span>
-          <InlineInput value={draft.mortgageBalance} onChange={v => onChange("mortgageBalance", v)} type="number" placeholder="0" className="w-28" />
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs text-[var(--text-tertiary)]">Monthly payment ($):</span>
-          <InlineInput value={draft.mortgageMonthlyPayment} onChange={v => onChange("mortgageMonthlyPayment", v)} type="number" placeholder="0" className="w-28" />
-        </div>
-        {Number(draft.mortgageBalance) > 0 && (
-          <span className="text-[10px] text-[var(--accent-cyan)] italic">{ct("netWorth.linkedMortgage")}</span>
-        )}
-      </div>
-    );
-  }
-
   if (draft.category === "Real Estate (other)") {
     elems.push(
       <div key="realestate-other" className="flex flex-wrap items-center gap-3">
@@ -535,14 +602,6 @@ function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDra
           <span className="text-xs text-[var(--text-tertiary)]">Purchase price ($):</span>
           <InlineInput value={draft.purchasePrice} onChange={v => onChange("purchasePrice", v)} type="number" placeholder="0" className="w-28" />
         </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs text-[var(--text-tertiary)]">Mortgage balance ($):</span>
-          <InlineInput value={draft.mortgageBalance} onChange={v => onChange("mortgageBalance", v)} type="number" placeholder="0" className="w-28" />
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs text-[var(--text-tertiary)]">Monthly payment ($):</span>
-          <InlineInput value={draft.mortgageMonthlyPayment} onChange={v => onChange("mortgageMonthlyPayment", v)} type="number" placeholder="0" className="w-28" />
-        </div>
         {draft.propertyType === "Rental Property" && (
           <>
             <div className="flex items-center gap-1.5">
@@ -555,7 +614,15 @@ function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDra
             </div>
           </>
         )}
-        {Number(draft.mortgageBalance) > 0 && (
+      </div>
+    );
+  }
+
+  if (isPropertyCat(draft.category) || draft.category === "Mortgage" || isLoanCat(draft.category) || draft.category === "Line of Credit") {
+    elems.push(
+      <div key="payments" className="flex flex-wrap items-center gap-3">
+        <PaymentFields category={draft.category} f={draft} set={(k, v) => onChange(k as keyof NWDraft, v)} />
+        {isPropertyCat(draft.category) && Number(draft.mortgageBalance) > 0 && (
           <span className="text-[10px] text-[var(--accent-cyan)] italic">{ct("netWorth.linkedMortgage")}</span>
         )}
       </div>
@@ -567,12 +634,14 @@ function ExtraFields({ draft, onChange, spouseName, dependants }: { draft: NWDra
 }
 
 type NWEditForm = Partial<NWEntry & {
+  currency: string;
   isSpousal: boolean; rrspContributor: string; pensionType: string; matchPct: string;
   monthlyPayment: string; respBeneficiary: string;
   holdingType: string; jointWithSpouse: boolean; stockOptionType: string;
   propertyType: string; purchasePrice: string; rentalIncome: string; rentalExpenses: string;
   funds: FundHolding[];
-}>;
+  managedBy: string; managedByAdvisor: boolean;
+}> & Partial<PayFields>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // REPLACE everything from line 242 to the end of the NetWorthTab function
@@ -691,8 +760,19 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
   const [drafts, setDrafts]   = useState<NWDraft[]>([]);
   const [saving, setSaving]   = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const { sub: nwTab } = useContext(NWSubtabCtx);
+  const { sub: nwTab, setSub: setNwTab } = useContext(NWSubtabCtx);
+  // Canadian and US account types are both offered: clients (especially Canadians) can hold both.
+  const assetCats = NW_ASSET_CATS_ALL;
   const [editForm, setEditForm] = useState<NWEditForm>({});
+  const fx = useUsdCad();
+  function fxConvert(cat: string | undefined, f: any, raw: any): { value: any; meta: Record<string, any> } {
+    if (!US_ACCOUNT_CATS.includes(cat ?? "")) return { value: raw, meta: {} };
+    if (f?.currency === "USD") {
+      const n = Number(raw) || 0;
+      return { value: String(Math.round(n * fx.rate * 100) / 100), meta: { currency: "USD", originalAmount: n, fxRate: fx.rate, fxDate: fx.date } };
+    }
+    return { value: raw, meta: { currency: "CAD" } };
+  }
   const [voiceOpen, setVoiceOpen] = useState<null | "asset" | "liability">(null);
 
   const spouseName  = client?.spouseFirstName ? `${client.spouseFirstName} ${client.spouseLastName ?? ""}`.trim() : "";
@@ -701,18 +781,34 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
   const load = () => api.get<NWEntry[]>(`/api/clients/${clientId}/net-worth`).then(raw => setEntries(raw.map(normalizeCat)));
   useEffect(() => { load(); }, [clientId]);
 
-  const assets = entries.filter(e => e.type === "asset");
-  const liabs  = entries.filter(e => e.type === "liability");
+  // Primary / Spouse / Combined view. Joint holdings appear only on the Combined tab.
+  type NWView = "primary" | "spouse" | "combined";
+  const [nwView, setNwView] = useState<NWView>("primary");
+  const hasSpouseNW = !!spouseName;
+  const view: NWView = hasSpouseNW ? nwView : "primary";
+  const shareOf = (e: NWEntry): number => {
+    if (view === "combined") return 1;
+    if (e.owner === "joint") return hasSpouseNW ? 0 : 1;   // joint items live on the Combined tab only
+    if (view === "spouse") return e.owner === "spouse" ? 1 : 0;
+    return e.owner === "spouse" ? 0 : 1;
+  };
+  const scoped = entries
+    .map(e => ({ e, k: shareOf(e) }))
+    .filter(x => x.k > 0)
+    .map(({ e, k }) => ({ ...e, value: String(Number(e.value) * k), __orig: e, __share: k } as NWEntry & { __orig: NWEntry; __share: number }));
+  const assets = scoped.filter(e => e.type === "asset");
+  const liabs  = scoped.filter(e => e.type === "liability");
   const totalA = assets.reduce((s, e) => s + Number(e.value), 0);
   const totalL = liabs.reduce((s, e) => s + Number(e.value), 0);
   const netWorth = totalA - totalL;
 
   function addDraft(type: "asset" | "liability") {
-    setDrafts(d => [...d, emptyDraft(type)]);
+    setNwTab(type === "liability" ? "liabilities" : "assets");
+    setDrafts(d => [...d, { ...emptyDraft(type), owner: view === "spouse" ? "spouse" : view === "combined" ? "joint" : "primary" }]);
   }
   function addVoiceDraft(type: "asset" | "liability", parsed: Record<string, string>) {
     const base = emptyDraft(type);
-    const cats = type === "asset" ? NW_ASSET_CATS : NW_LIAB_CATS;
+    const cats = type === "asset" ? assetCats : NW_LIAB_CATS;
     const safeFallback = type === "asset" ? "Other Asset" : "Other Liability";
     let category = base.category || safeFallback;
     if (parsed.category) {
@@ -727,7 +823,9 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
       notes: parsed.notes ?? base.notes,
       monthlyPayment: parsed.monthlyPayment ?? base.monthlyPayment,
       mortgageBalance: parsed.mortgageBalance ?? base.mortgageBalance,
-      mortgageMonthlyPayment: parsed.mortgageMonthlyPayment ?? base.mortgageMonthlyPayment,
+      mortgageMonthlyPayment: parsed.mortgageMonthlyPayment ??
+        (category === "Mortgage" ? (parsed.monthlyPayment ?? "") : base.mortgageMonthlyPayment),
+      loanPayment: isLoanCat(category) ? (parsed.monthlyPayment ?? "") : "",
     }]);
   }
   function updateDraft(i: number, k: keyof NWDraft, v: any) { setDrafts(d => d.map((x, idx) => idx === i ? { ...x, [k]: v } : x)); }
@@ -743,6 +841,10 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
       pensionType: m.pensionType ?? "DBPP", matchPct: m.matchPct ?? "",
       monthlyPayment: m.monthlyPayment ?? "", respBeneficiary: m.respBeneficiary ?? "",
       holdingType: m.holdingType ?? "",
+      currency: m.currency ?? "CAD",
+      ...(m.currency === "USD" && m.originalAmount != null ? { value: String(m.originalAmount) } : {}),
+      managedBy: m.managedBy ?? "",
+      managedByAdvisor: m.managedByAdvisor === true || m.managedByAdvisor === "true",
       funds: m.funds ?? [],
       jointWithSpouse: e.owner === "joint",
       stockOptionType: m.stockOptionType ?? (e.category === "ESU" ? "ESU" : "RSU"),
@@ -750,6 +852,13 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
       purchasePrice: m.purchasePrice ? String(m.purchasePrice) : "",
       rentalIncome: m.rentalIncome ? String(m.rentalIncome) : "",
       rentalExpenses: m.rentalExpenses ? String(m.rentalExpenses) : "",
+      ...payFromMeta(cat, m),
+      ...(isPropertyCat(cat)
+        ? (() => {
+            const lk = entries.find(x => x.type === "liability" && x.category === "Mortgage" && x.metadata?.linkedAssetName === e.name);
+            return lk ? { mortgageBalance: String(Number(lk.value)), ...payFromMeta("Mortgage", lk.metadata) } : {};
+          })()
+        : {}),
     });
   }
 
@@ -758,7 +867,11 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
     const cat = form.category ?? "";
     if (cat === "RRSP" && form.isSpousal) { m.spousal = true; m.contributor = form.rrspContributor; }
     if ((form as any).monthlyPayment) m.monthlyPayment = (form as any).monthlyPayment;
-    if (["RRSP", "TFSA", "Non-Registered"].includes(cat) && form.holdingType) {
+    if (isAccountCat(cat)) {
+      if ((form as any).managedBy?.trim()) m.managedBy = (form as any).managedBy.trim();
+      if ((form as any).managedByAdvisor) m.managedByAdvisor = true;
+    }
+    if ([...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(cat) && form.holdingType) {
       m.holdingType = form.holdingType;
       if (form.holdingType === "Mutual Funds") {
         const funds: FundHolding[] = (form as any).funds ?? [];
@@ -774,6 +887,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
         if (form.rentalExpenses) m.rentalExpenses = form.rentalExpenses;
       }
     }
+    applyPayMeta(m, cat, form as any);
     return m;
   }
 
@@ -787,22 +901,47 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
     setSaving(true);
     try {
       const m = buildMeta(editForm);
+      const _cv = fxConvert(editForm.category, editForm, editRolledValue); Object.assign(m, _cv.meta);
       let owner = editForm.owner ?? "primary";
       if (editForm.jointWithSpouse && editForm.category === "Non-Registered") owner = "joint";
       const editDisplayName = isEditMutualFunds
         ? (editFunds.length === 1 ? editFunds[0].name : `${editFunds.length} Mutual Funds — ${editForm.category}`)
-        : (editForm.name || editForm.category);
+        : ((isAccountCat(editForm.category) ? ((editForm as any).managedBy?.trim() ? `${editForm.category} — ${(editForm as any).managedBy.trim()}` : editForm.name) : editForm.name) || editForm.category);
       await api.put(`/api/net-worth/${editingId}`, {
         category: editForm.category, name: editDisplayName,
-        owner, value: editRolledValue, notes: editForm.notes || null,
+        owner, value: _cv.value, notes: editForm.notes || null,
         metadata: Object.keys(m).length ? m : null,
       });
+      // Keep the linked Mortgage liability in sync with the property
+      if (isPropertyCat(editForm.category)) {
+        const orig = entries.find(x => x.id === editingId);
+        const linked = entries.find(x => x.type === "liability" && x.category === "Mortgage" && x.metadata?.linkedAssetName === orig?.name);
+        const bal = Number(editForm.mortgageBalance || 0);
+        if (bal > 0) {
+          const body = {
+            type: "liability", category: "Mortgage",
+            name: `Mortgage — ${editDisplayName}`, owner,
+            value: String(bal), notes: `Linked to ${editDisplayName}`,
+            metadata: buildLinkedMortgageMeta(String(editDisplayName), editForm),
+          };
+          if (linked) await api.put(`/api/net-worth/${linked.id}`, body);
+          else await api.post(`/api/clients/${clientId}/net-worth`, body);
+        } else if (linked) {
+          await api.put(`/api/net-worth/${linked.id}`, {
+            type: "liability", category: "Mortgage",
+            name: `Mortgage — ${editDisplayName}`, owner,
+            value: String(linked.value), notes: linked.notes,
+            metadata: buildLinkedMortgageMeta(String(editDisplayName), editForm),
+          });
+        }
+      }
       setEditingId(null); setEditForm({});
       await load();
     } finally { setSaving(false); }
   }
 
   function isDraftSavable(d: NWDraft) {
+    if (US_ACCOUNT_CATS.includes(d.category) && !d.currency) return false; // must say whether the amount is CAD or USD
     const isProperty = d.category === "Principal Residence" || d.category === "Real Estate (other)";
     if (isProperty) return Number(d.value || 0) > 0 || Number(d.purchasePrice || 0) > 0 || Number(d.mortgageBalance || 0) > 0;
     if (d.holdingType === "Mutual Funds") return d.funds.length > 0 && d.funds.some(h => Number(h.value) > 0);
@@ -823,7 +962,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
         const fundDisplayName = isMutualFunds
           ? (d.funds.length === 1 ? d.funds[0].name : `${d.funds.length} Mutual Funds — ${d.category}`)
           : null;
-        const propName = fundDisplayName || d.name || d.category;
+        const propName = fundDisplayName || (isAccountCat(d.category) ? (d.managedBy?.trim() ? `${d.category} — ${d.managedBy.trim()}` : d.category) : d.name) || d.category;
         // Roll-up value from individual fund values when in mutual-fund mode
         const rolledValue = isMutualFunds
           ? String(d.funds.reduce((s, h) => s + (Number(h.value) || 0), 0))
@@ -834,12 +973,11 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
           : isProperty && !Number(d.value || 0) && Number(d.purchasePrice || 0) > 0 ? d.purchasePrice : d.value;
         await api.post(`/api/clients/${clientId}/net-worth`, {
           type: d.type, category: d.category,
-          name: propName, owner, value: assetValue, notes: d.notes || null,
+          name: propName, owner, value: (() => { const c = fxConvert(d.category, d, assetValue); Object.assign(m, c.meta); return c.value; })(), notes: d.notes || null,
           metadata: Object.keys(m).length ? m : null,
         });
         if (isProperty && mortgageVal > 0) {
-          const mortgageMeta: any = { linkedAssetName: propName };
-          if (d.mortgageMonthlyPayment) mortgageMeta.monthlyPayment = d.mortgageMonthlyPayment;
+          const mortgageMeta: any = buildLinkedMortgageMeta(propName, d);
           await api.post(`/api/clients/${clientId}/net-worth`, {
             type: "liability", category: "Mortgage",
             name: `Mortgage — ${propName}`, owner,
@@ -853,9 +991,10 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
             name:           propName,
             category:       d.category,
             balance:        d.value,
-            interestRate:   "0",
-            minimumPayment: d.monthlyPayment || "0",
+            interestRate:   String(m.interestRate ?? "0"),
+            minimumPayment: String(m.monthlyPayment ?? (d.monthlyPayment || "0")),
             payoffStrategy: "avalanche",
+            ...(d.category === "Line of Credit" ? { institution: m.institution ?? null, creditLimit: m.creditLimit ?? null } : {}),
             notes:          `Linked from Net Worth — ${d.category}`,
           });
         }
@@ -871,7 +1010,9 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
   }
 
   function ownerLabel(entry: NWEntry) {
-    return entry.owner === "spouse" ? (spouseName || "Spouse") : entry.owner === "joint" ? "Joint" : primaryName;
+    const base = entry.owner === "spouse" ? (spouseName || "Spouse") : entry.owner === "joint" ? "Joint" : primaryName;
+    const k = (entry as any).__share;
+    return entry.owner === "joint" && k && k < 1 ? `Joint · ${Math.round(k * 100)}% share` : base;
   }
 
   function metaBadge(entry: NWEntry) {
@@ -881,6 +1022,12 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
       chips.push(<span key="sp" className="text-[10px] bg-cyan-50 text-cyan-600 px-1.5 py-0.5 rounded font-mono">Spousal · {m.contributor}</span>);
     if (m.linkedAssetName && entry.category === "Mortgage")
       chips.push(<span key="lnk" className="text-[10px] bg-cyan-50 text-cyan-600 px-1.5 py-0.5 rounded font-mono">↪ {m.linkedAssetName}</span>);
+    if (isAccountCat(entry.category) && m.managedBy)
+      chips.push(<span key="mb" className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded font-mono">Managed by {m.managedBy}</span>);
+    if (isAccountCat(entry.category) && m.managedByAdvisor)
+      chips.push(<span key="aum" data-testid="chip-aum" className="text-[10px] bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded font-mono">AUM</span>);
+    if (m.currency === "USD" && m.originalAmount != null)
+      chips.push(<span key="fx" className="text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-mono" title={`Converted at ${Number(m.fxRate).toFixed(4)} on ${m.fxDate}`}>USD {Number(m.originalAmount).toLocaleString("en-CA")}</span>);
     if (m.holdingType)
       chips.push(<span key="ht" className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded font-mono">{m.holdingType}</span>);
     if (m.propertyType)
@@ -889,6 +1036,8 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
       const net = Number(m.rentalIncome) - Number(m.rentalExpenses || 0);
       chips.push(<span key="rent" className="text-[10px] bg-emerald-50 text-emerald-600 px-1.5 py-0.5 rounded font-mono">Rental {net >= 0 ? "+" : ""}{fmt$(net)}/yr</span>);
     }
+    for (const c of payChips(entry.category, m))
+      chips.push(<span key={c.key} data-testid={`chip-${c.key}-${entry.id}`} className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded font-mono">{c.text}</span>);
     if (!chips.length) return null;
     return <div className="flex flex-wrap gap-1 mt-0.5">{chips}</div>;
   }
@@ -900,21 +1049,37 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
 
   const isAssets = nwTab !== "liabilities";
   const activeRows = isAssets ? assets : liabs;
-  const activeCats = isAssets ? NW_ASSET_CATS : NW_LIAB_CATS;
+  const presentCats = Array.from(new Set(activeRows.map(r => r.category))).filter(c => !assetCats.includes(c));
+  const activeCats = isAssets ? [...assetCats, ...presentCats] : NW_LIAB_CATS;
   const activeDrafts = drafts.filter(d => d.type === (isAssets ? "asset" : "liability"));
 
   // Pie chart data
-  const pieData = NW_ASSET_CATS
-    .map(cat => ({
+  const LIAB_COLORS = ["#f87171","#fb923c","#fbbf24","#a78bfa","#60a5fa","#34d399","#f472b6","#94a3b8","#22d3ee"];
+  const pieCats = isAssets ? [...assetCats, ...presentCats] : NW_LIAB_CATS;
+  const pieData = pieCats
+    .map((cat, i) => ({
       name: cat,
-      value: assets.filter(a => a.category === cat).reduce((s, a) => s + Number(a.value), 0),
-      color: NW_ASSET_COLORS[cat] ?? "#6b7280",
+      value: activeRows.filter(a => a.category === cat).reduce((s, a) => s + Number(a.value), 0),
+      color: isAssets ? ((NW_ASSET_COLORS[cat] ?? NW_US_COLORS[cat] ?? "#6b7280")) : LIAB_COLORS[i % LIAB_COLORS.length],
     }))
     .filter(d => d.value > 0);
+  const pieTotal = isAssets ? totalA : totalL;
+  const viewLabel = view === "combined" ? "Combined" : view === "spouse" ? (spouseName || "Spouse") : primaryName;
 
   return (
     <div className="p-6 h-full flex flex-col">
-
+      {/* ── Primary / Spouse / Combined ─────────────────────────────────────── */}
+      {hasSpouseNW && (
+        <div className="flex items-center gap-2 mb-4" data-testid="nw-view-tabs">
+          {([["primary", primaryName], ["spouse", spouseName], ["combined", "Combined"]] as [NWView, string][]).map(([k, label]) => (
+            <button key={k} type="button" onClick={() => setNwView(k)} data-testid={`nw-view-${k}`}
+              className={`px-4 py-1.5 rounded-full text-sm font-semibold border transition-colors ${view === k ? "bg-[#0c1e3a] text-white border-[#0c1e3a]" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`}>
+              {label}
+            </button>
+          ))}
+          <span className="text-xs text-slate-400 ml-2">{view === "combined" ? "Household total, including joint items" : "Joint items appear on the Combined tab only"}</span>
+        </div>
+      )}
       {/* ── Summary cards ──────────────────────────────────────────────────── */}
       <div className="grid grid-cols-3 gap-4 mb-6">
         <SummaryCard label={ct("netWorth.netWorth")} value={fmt$(netWorth)} tone={netWorth >= 0 ? "text-slate-900" : "text-red-500"} />
@@ -984,11 +1149,14 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                       <div>
                         <label className={LABEL_CLS}>Category</label>
                         <select value={d.category} onChange={e => updateDraft(draftIdx, "category", e.target.value)} className={SELECT_CLS}>
-                          {activeCats.map(c => <option key={c}>{c}</option>)}
+                          {renderCatOptions(activeCats, isAssets)}
                         </select>
                       </div>
                       <div>
-                        <label className={LABEL_CLS}>Name / Description</label>
+                        <label className={LABEL_CLS}>{isAccountCat(d.category) ? "Managed By:" : "Name / Description"}</label>
+                        {isAccountCat(d.category) ? (
+                          <InlineInput value={d.managedBy} onChange={v => updateDraft(draftIdx, "managedBy", v)} placeholder="Advisor / firm / self" />
+                        ) : (
                         <InlineInput
                           value={d.holdingType === "Mutual Funds" ? (d.funds.length > 0 ? `${d.funds.length} fund${d.funds.length > 1 ? "s" : ""} selected` : "") : d.name}
                           onChange={v => updateDraft(draftIdx, "name", v)}
@@ -996,6 +1164,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                           className={d.holdingType === "Mutual Funds" ? "bg-slate-50 text-slate-400 cursor-default" : ""}
                           // read-only display when mutual funds mode — actual input is MultiFundSelector
                         />
+                        )}
                       </div>
                       <div>
                         <label className={LABEL_CLS}>{isAssets ? ct("netWorth.marketValue") : ct("netWorth.balanceOwing")}</label>
@@ -1060,7 +1229,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                 key={cat}
                 title={cat}
                 total={fmt$(catTotal)}
-                color={isAssets ? (NW_ASSET_COLORS[cat] ?? "#94a3b8") : "#f87171"}
+                color={isAssets ? ((NW_ASSET_COLORS[cat] ?? NW_US_COLORS[cat] ?? "#94a3b8")) : "#f87171"}
               >
                 {catRows.map(e => (
                   editingId === e.id ? (
@@ -1078,11 +1247,14 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                         <div>
                           <label className={LABEL_CLS}>Category</label>
                           <select value={editForm.category ?? ""} onChange={ev => setEditForm(f => ({ ...f, category: ev.target.value }))} className={SELECT_CLS}>
-                            {activeCats.map(c => <option key={c}>{c}</option>)}
+                            {renderCatOptions(activeCats, isAssets)}
                           </select>
                         </div>
                         <div>
-                          <label className={LABEL_CLS}>Name / Description</label>
+                          <label className={LABEL_CLS}>{isAccountCat(editForm.category) ? "Managed By:" : "Name / Description"}</label>
+                          {isAccountCat(editForm.category) ? (
+                            <InlineInput value={(editForm as any).managedBy ?? ""} onChange={v => setEditForm(f => ({ ...f, managedBy: v }))} placeholder="Advisor / firm / self" />
+                          ) : (
                           <InlineInput
                             value={editForm.holdingType === "Mutual Funds"
                               ? ((editForm as any).funds?.length > 0 ? `${(editForm as any).funds.length} fund${(editForm as any).funds.length > 1 ? "s" : ""} selected` : "")
@@ -1091,6 +1263,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                             placeholder={editForm.holdingType === "Mutual Funds" ? "Funds selected below ↓" : editForm.category}
                             className={editForm.holdingType === "Mutual Funds" ? "bg-slate-50 text-slate-400 cursor-default" : ""}
                           />
+                          )}
                         </div>
                         <div>
                           <label className={LABEL_CLS}>{isAssets ? ct("netWorth.marketValue") : ct("netWorth.balanceOwing")}</label>
@@ -1124,7 +1297,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                       )}
                       {/* Extra fields for edit */}
                       <div className="flex flex-wrap gap-3 mb-3">
-                        {["RRSP", "TFSA", "Non-Registered"].includes(editForm.category ?? "") && (
+                        {[...CA_ACCOUNT_CATS, ...US_ACCOUNT_CATS].includes(editForm.category ?? "") && (
                           <>
                             {editForm.category === "RRSP" && (
                               <>
@@ -1144,6 +1317,18 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                                 )}
                               </>
                             )}
+                            {US_ACCOUNT_CATS.includes(editForm.category ?? "") && (
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs text-slate-400">Amount entered in:</span>
+                                <select value={editForm.currency ?? "CAD"} onChange={(ev) => setEditForm((f) => ({ ...f, currency: ev.target.value }))} className="border border-slate-200 rounded-lg px-2 py-1 text-sm">
+                                  <option value="CAD">CAD</option>
+                                  <option value="USD">USD — convert to CAD</option>
+                                </select>
+                                {editForm.currency === "USD" && Number(editForm.value) > 0 && (
+                                  <span className="text-[11px] text-slate-500">≈ CA${Math.round(Number(editForm.value) * fx.rate).toLocaleString("en-CA")} @ {fx.rate.toFixed(4)}</span>
+                                )}
+                              </div>
+                            )}
                             <div className="flex items-center gap-1.5">
                               <span className="text-xs text-slate-400">Holding type:</span>
                               <select value={editForm.holdingType ?? ""} onChange={ev => setEditForm(f => ({ ...f, holdingType: ev.target.value }))} className="border border-slate-200 rounded-lg px-2 py-1 text-sm">
@@ -1151,6 +1336,12 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                                 {HOLDING_TYPES.map(t => <option key={t}>{t}</option>)}
                               </select>
                             </div>
+                            <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer" title="Managed accounts count toward AUM">
+                              <input type="checkbox" checked={!!(editForm as any).managedByAdvisor}
+                                onChange={ev => setEditForm(f => ({ ...f, managedByAdvisor: ev.target.checked }))}
+                                data-testid="checkbox-managed-by-advisor-edit" className="w-3.5 h-3.5 rounded" />
+                              Managed by Advisor / Brokerage
+                            </label>
                             {editForm.category === "Non-Registered" && spouseName && (
                               <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
                                 <input type="checkbox" checked={!!editForm.jointWithSpouse} onChange={ev => setEditForm(f => ({ ...f, jointWithSpouse: ev.target.checked, owner: ev.target.checked ? "joint" : f.owner }))} className="w-3.5 h-3.5 rounded" />
@@ -1185,6 +1376,9 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                             )}
                           </>
                         )}
+                        {(isPropertyCat(editForm.category) || editForm.category === "Mortgage" || isLoanCat(editForm.category) || editForm.category === "Line of Credit") && (
+                          <PaymentFields category={editForm.category ?? ""} f={editForm as any} set={(k, v) => setEditForm(f => ({ ...f, [k]: v }))} />
+                        )}
                       </div>
                       <div className="flex gap-2 justify-end">
                         <button onClick={() => { setEditingId(null); setEditForm({}); }} className="text-sm text-slate-500 px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors">Cancel</button>
@@ -1197,7 +1391,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                     <AssetRow
                       key={e.id}
                       entry={e}
-                      onEdit={() => startEdit(e)}
+                      onEdit={() => startEdit(((e as any).__orig ?? e) as NWEntry)}
                       onDelete={() => del(e.id)}
                       ownerLabel={ownerLabel(e)}
                       metaBadge={metaBadge(e)}
@@ -1224,9 +1418,9 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
         <div className="space-y-4 overflow-y-auto min-h-0 h-full">
 
           {/* Pie chart */}
-          {totalA > 0 && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-4">Asset Allocation</p>
+          {pieTotal > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm" data-testid="nw-allocation">
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-4">{isAssets ? "Asset" : "Liability"} Allocation — {viewLabel}</p>
               <div style={{ width: "100%", height: 180 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
@@ -1234,7 +1428,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                       paddingAngle={2} dataKey="value" startAngle={90} endAngle={-270}>
                       {pieData.map((entry, i) => <Cell key={i} fill={entry.color} stroke="transparent" />)}
                     </Pie>
-                    <Tooltip content={<CustomTooltip totalA={totalA} />} />
+                    <Tooltip content={<CustomTooltip totalA={pieTotal} />} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -1275,7 +1469,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-3">Quick Add</p>
             <div className="space-y-1.5">
-              {(isAssets ? NW_ASSET_CATS : NW_LIAB_CATS).map(cat => (
+              {(isAssets ? assetCats : NW_LIAB_CATS).map(cat => (
                 <button key={cat} onClick={() => {
                   const d = emptyDraft(isAssets ? "asset" : "liability");
                   d.category = cat;
@@ -1283,7 +1477,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
                 }}
                   className="w-full text-left text-xs text-slate-500 hover:text-cyan-600 hover:bg-cyan-50 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-2"
                 >
-                  {isAssets && <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: NW_ASSET_COLORS[cat] ?? "#94a3b8" }} />}
+                  {isAssets && <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: (NW_ASSET_COLORS[cat] ?? NW_US_COLORS[cat] ?? "#94a3b8") }} />}
                   + {cat}
                 </button>
               ))}
@@ -1302,7 +1496,7 @@ export function NetWorthTab({ clientId, client }: { clientId: number; client?: {
             ? `Try: "TFSA at TD worth twenty-five thousand, jointly with spouse"`
             : `Try: "RBC mortgage balance 320 thousand, monthly payment 1850"`}
           fieldSchema={[
-            { key: "category", label: "Category", description: `Type of ${voiceOpen}`, enum: voiceOpen === "asset" ? NW_ASSET_CATS : NW_LIAB_CATS },
+            { key: "category", label: "Category", description: `Type of ${voiceOpen}`, enum: voiceOpen === "asset" ? assetCats : NW_LIAB_CATS },
             { key: "name", label: "Name", description: "Description" },
             { key: "value", label: voiceOpen === "asset" ? "Value" : "Balance", description: "Amount in dollars" },
             { key: "owner", label: "Owner", description: "Who owns it", enum: ["primary", "spouse", "joint"] },
@@ -1435,7 +1629,7 @@ export function RetirementTab({ clientId, client, person = "primary" }: { client
     const spouse  = netWorth.filter(e => e.type === "asset" && e.owner === "spouse");
     const joint   = netWorth.filter(e => e.type === "asset" && e.owner === "joint");
     const hasSpouse = spouse.length > 0 || !!client?.spouseFirstName;
-    const sum = (arr: any[], cat: string) => arr.filter(e => e.category === cat).reduce((s: number, e: any) => s + Number(e.value), 0);
+    const sum = (arr: any[], cat: string) => arr.filter(e => cat === "RRSP" ? ["RRSP","LIRA","RRIF","LIF"].includes(e.category) : e.category === cat).reduce((s: number, e: any) => s + Number(e.value), 0);
     const pRrsp   = sum(primary, "RRSP")   + sum(joint, "RRSP")   / 2;
     const pTfsa   = sum(primary, "TFSA")   + sum(joint, "TFSA")   / 2;
     const pNonReg = sum(primary, "Non-Registered") + sum(joint, "Non-Registered") / 2;
@@ -1923,7 +2117,7 @@ export function InsuranceTab({ clientId }: { clientId: number }) {
 }
 
 // ── RESP / EDUCATION ──────────────────────────────────────────────────────────
-interface EduPlan { id: number; childName: string; childDob: string|null; currentRespBalance: string|null; annualContribution: string|null; targetAmount: string|null; projectedBalance: string|null; cespGrant: string|null; notes: string|null; }
+interface EduPlan { id: number; planType?: string | null; childName: string; childDob: string|null; currentRespBalance: string|null; annualContribution: string|null; targetAmount: string|null; projectedBalance: string|null; cespGrant: string|null; notes: string|null; }
 type EduDraft = { childName: string; childDob: string; currentRespBalance: string; annualContribution: string; targetAmount: string; notes: string; };
 const emptyEdu = (): EduDraft => ({ childName:"", childDob:"", currentRespBalance:"", annualContribution:"2500", targetAmount:"", notes:"" });
 
@@ -1955,6 +2149,7 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
     }
   }
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   function addVoiceDraft(parsed: Record<string, string>) {
     setDrafts(d => [...d, {
       ...emptyEdu(),
@@ -2023,10 +2218,11 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
               <Mic className="w-3.5 h-3.5" /> Voice
             </button>
             <button
-              onClick={addDraft}
+              onClick={() => setPlanOpen(true)}
+              data-testid="button-add-resp-plan"
               className="flex items-center gap-2 px-4 py-2 rounded-full bg-gradient-to-r from-[var(--accent-cyan)] to-[var(--accent-blue)] text-[var(--bg-base)] text-sm font-semibold hover:opacity-90 transition-opacity"
             >
-              <Plus className="w-4 h-4" /> Add Child
+              <Plus className="w-4 h-4" /> Add RESP Plan
             </button>
           </div>
         </div>
@@ -2052,7 +2248,7 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
         <table className="w-full text-sm">
           <thead className="bg-[var(--bg-card)]/60 border-b border-[var(--border-subtle)]">
             <tr>
-              {["Child", "Date of Birth", "RESP Balance", "Annual Contrib", "Target", "CESG", "Projected", "Notes", ""].map(h => (
+              {["Beneficiary", "Plan", "Date of Birth", "RESP Balance", "Annual Contrib", "Target", "CESG", "Projected", "Notes", ""].map(h => (
                 <th key={h} className="text-left px-3 py-2 text-xs font-semibold text-[var(--text-tertiary)] uppercase tracking-wide">{h}</th>
               ))}
             </tr>
@@ -2061,6 +2257,7 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
             {rows.map(r => (
               <tr key={r.id} className="hover:bg-white/[0.02] transition-colors">
                 <td className="px-3 py-2.5 font-medium text-[var(--text-primary)]">{r.childName}</td>
+                <td className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">{r.planType === "family" ? "Family" : "Individual"}</td>
                 <td className="px-3 py-2.5 text-[var(--text-secondary)] font-mono text-xs">{r.childDob ?? "—"}</td>
                 <td className="px-3 py-2.5 font-semibold font-mono text-[var(--accent-cyan)]">{fmt$(r.currentRespBalance)}</td>
                 <td className="px-3 py-2.5 font-mono text-[var(--text-secondary)]">{fmt$(r.annualContribution)}</td>
@@ -2079,6 +2276,7 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
             {/* Draft rows */}
             {drafts.map((d, i) => (
               <tr key={`draft-${i}`} className="bg-[var(--accent-cyan)]/[0.03] border-b border-[var(--accent-cyan)]/10">
+                <td className="px-3 py-2 text-xs text-[var(--text-tertiary)]">Individual</td>
                 <td className="px-3 py-2">
                   <input value={d.childName} onChange={e => updateDraft(i,"childName",e.target.value)} placeholder="Child name"
                     className="w-full bg-[var(--bg-base)] border border-[var(--border-light)] rounded px-2 py-1 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-cyan)]" />
@@ -2115,14 +2313,18 @@ function EducationSubTab({ clientId, client }: { clientId: number; client?: any 
 
             {rows.length === 0 && drafts.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-4 py-8 text-center text-[var(--text-tertiary)] text-sm">
-                  No education plans yet — click <span className="text-[var(--accent-cyan)]">Add Child</span> to get started
+                <td colSpan={10} className="px-4 py-8 text-center text-[var(--text-tertiary)] text-sm">
+                  No education plans yet — click <span className="text-[var(--accent-cyan)]">Add RESP Plan</span> to get started
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {planOpen && (
+        <RespPlanDialog clientId={clientId} client={client} apiBase="/api" onClose={() => setPlanOpen(false)} onSaved={() => { load(); }} />
+      )}
 
       {/* Save / discard */}
       {drafts.length > 0 && (
@@ -2146,9 +2348,9 @@ export function RespTab({ clientId, client }: { clientId: number; client?: any }
 }
 
 // ── DEBT ──────────────────────────────────────────────────────────────────────
-interface DebtEntry { id: number; name: string; type: string; category?: string; balance: string; interestRate: string|null; minimumPayment: string|null; payoffStrategy: string|null; notes: string|null; }
-type DebtDraft = { name: string; type: string; balance: string; interestRate: string; minimumPayment: string; payoffStrategy: string; notes: string; };
-const emptyDebt = (): DebtDraft => ({ name:"", type:"credit_card", balance:"", interestRate:"", minimumPayment:"", payoffStrategy:"avalanche", notes:"" });
+interface DebtEntry { id: number; name: string; type: string; category?: string; institution?: string|null; creditLimit?: number|string|null; balance: string; interestRate: string|null; minimumPayment: string|null; payoffStrategy: string|null; notes: string|null; }
+type DebtDraft = { name: string; type: string; institution: string; creditLimit: string; balance: string; interestRate: string; minimumPayment: string; payoffStrategy: string; notes: string; };
+const emptyDebt = (): DebtDraft => ({ name:"", type:"credit_card", institution:"", creditLimit:"", balance:"", interestRate:"", minimumPayment:"", payoffStrategy:"avalanche", notes:"" });
 
 export function DebtTab({ clientId }: { clientId: number }) {
   const [rows, setRows]     = useState<DebtEntry[]>([]);
@@ -2166,7 +2368,13 @@ export function DebtTab({ clientId }: { clientId: number }) {
     if (!valid.length) return;
     setSaving(true);
     try {
-      await Promise.all(valid.map(d => api.post(`/api/clients/${clientId}/debt`, d)));
+      await Promise.all(valid.map(d => {
+        const { institution, creditLimit, type, ...rest } = d;   // institution / limit only apply to a line of credit
+        const category = ({ mortgage: "Mortgage", heloc: "HELOC", car_loan: "Car Loan", car_lease: "Car Lease", personal_loan: "Personal Loan", credit_card: "Credit Card", student_loan: "Student Loan", line_of_credit: "Line of Credit" } as Record<string, string>)[type] ?? "Other";
+        const body: any = { ...rest, category };
+        if (type === "line_of_credit") { body.institution = institution || null; if (creditLimit) body.creditLimit = creditLimit; }
+        return api.post(`/api/clients/${clientId}/debt`, body);
+      }));
       setDrafts([]);
       await load();
     } finally { setSaving(false); }
@@ -2198,13 +2406,16 @@ export function DebtTab({ clientId }: { clientId: number }) {
           </div>
           <table className="w-full text-sm">
             <thead className="bg-blue-50 border-b border-blue-100">
-              <tr><TH>Name</TH><TH>Type</TH><TH>Balance ($)</TH><TH>Rate (%)</TH><TH>Min Payment ($)</TH><TH>Strategy</TH><TH></TH></tr>
+              <tr><TH>Name</TH><TH>Type</TH><TH>Institution / Limit ($)</TH><TH>Balance ($)</TH><TH>Rate (%)</TH><TH>Min Payment ($)</TH><TH>Strategy</TH><TH></TH></tr>
             </thead>
             <tbody className="divide-y divide-blue-100">
               {drafts.map((d, i) => (
                 <tr key={i}>
                   <TD><InlineInput value={d.name} onChange={v => updateDraft(i,"name",v)} placeholder="e.g. TD Visa" /></TD>
                   <TD><InlineSelect value={d.type} onChange={v => updateDraft(i,"type",v)} options={DEBT_TYPES} /></TD>
+                  <TD>{d.type === "line_of_credit"
+                    ? <div className="flex gap-1"><InlineInput value={d.institution} onChange={v => updateDraft(i,"institution",v)} placeholder="Institution" /><InlineInput value={d.creditLimit} onChange={v => updateDraft(i,"creditLimit",v)} type="number" placeholder="Limit" /></div>
+                    : <span className="text-xs text-gray-300">—</span>}</TD>
                   <TD><InlineInput value={d.balance} onChange={v => updateDraft(i,"balance",v)} type="number" /></TD>
                   <TD><InlineInput value={d.interestRate} onChange={v => updateDraft(i,"interestRate",v)} type="number" /></TD>
                   <TD><InlineInput value={d.minimumPayment} onChange={v => updateDraft(i,"minimumPayment",v)} type="number" /></TD>
@@ -2236,7 +2447,13 @@ export function DebtTab({ clientId }: { clientId: number }) {
             <tbody className="divide-y divide-gray-100">
               {rows.map(d => (
                 <tr key={d.id} className="hover:bg-gray-50">
-                  <TD><span className="font-medium text-gray-800">{d.name}</span></TD>
+                  <TD><span className="font-medium text-gray-800">{d.name}</span>
+                    {(d.institution || Number(d.creditLimit) > 0) && (
+                      <div className="text-[11px] text-gray-400" data-testid={`text-debt-loc-${d.id}`}>
+                        {d.institution}{d.institution && Number(d.creditLimit) > 0 ? " · " : ""}{Number(d.creditLimit) > 0 ? `Limit ${fmt$(d.creditLimit)}` : ""}
+                      </div>
+                    )}
+                  </TD>
                   <TD><span className="bg-gray-100 text-gray-600 text-xs px-2 py-0.5 rounded-full">{(d.type ?? d.category ?? "").replace("_"," ")}</span></TD>
                   <TD right><span className="font-bold text-red-500">{fmt$(d.balance)}</span></TD>
                   <TD right>{fmtPct(d.interestRate)}</TD>

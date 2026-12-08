@@ -27,6 +27,7 @@ export const clientCreateSchema = z.object({
   spouseFirstName:         z.string().max(100).optional().or(z.null()).transform(v => v ?? ""),
   spouseLastName:          z.string().max(100).optional().or(z.null()).transform(v => v ?? ""),
   spouseDateOfBirth:       z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal("")).or(z.null()).transform(v => v ?? ""),
+  dependants:              z.array(z.object({ name: z.string().max(100), dob: z.string().max(20).optional().or(z.null()), relationship: z.string().max(50).optional().or(z.null()) }).passthrough()).max(30).optional().or(z.null()),
   spouseAnnualIncome:      z.coerce.number().nonnegative().optional().or(z.null()).transform(v => v ?? undefined),
   retirementAge:           z.coerce.number().int().min(40).max(90).optional().or(z.null()).transform(v => v ?? undefined),
   desiredRetirementIncome: z.coerce.number().nonnegative().optional().or(z.null()).transform(v => v ?? undefined),

@@ -4,7 +4,7 @@ import { db } from "../db/index.js";
 import { clients, netWorthEntries, insuranceAnalyses, debtEntries, educationSavings, users, retirementProjections, taxPlanningNotes, estatePlanningNotes, householdExpenses, pensionPlans } from "../../shared/schema.js";
 import { eq, and, inArray } from "drizzle-orm";
 import { isAuthenticated, type AuthRequest } from "../auth/index.js";
-import { generateFnaReport, generateNetWorthReport, generateComprehensiveReport, generateRetirementReport, generateInsuranceReport, generateCashFlowReport, generateAssetAllocationReport, generateRetirementReadinessReport, generateGoalStatusReport, generateInsuranceAuditReport, generateEstateSummaryReport, generateTaxStrategyReport, generateOnePagePlan } from "../services/reportGenerator.js";
+import { setReportFirm, generateFnaReport, generateNetWorthReport, generateComprehensiveReport, generateRetirementReport, generateInsuranceReport, generateCashFlowReport, generateAssetAllocationReport, generateRetirementReadinessReport, generateGoalStatusReport, generateInsuranceAuditReport, generateEstateSummaryReport, generateTaxStrategyReport, generateOnePagePlan } from "../services/reportGenerator.js";
 
 const r = Router();
 r.use((req: any, res: any, next: any) => {
@@ -12,7 +12,15 @@ r.use((req: any, res: any, next: any) => {
   if (req.query.token && !req.headers.authorization) {
     req.headers.authorization = `Bearer ${req.query.token}`;
   }
-  return isAuthenticated(req, res, next);
+  return isAuthenticated(req, res, async (err?: any) => {
+    if (err) return next(err);
+    try {
+      // Company name for report headers/footers = the account's firm name
+      const [u] = await db.select({ firmName: users.firmName }).from(users).where(eq(users.id, req.userId)).limit(1);
+      req._reportFirm = u?.firmName ?? "";
+    } catch { req._reportFirm = ""; }
+    next();
+  });
 });
 
 async function accessibleUserIds(userId: number): Promise<number[]> {
@@ -38,6 +46,8 @@ r.get("/:clientId/fna/:analysisId", async (req: AuthRequest, res: Response) => {
     const [advisor] = await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName })
       .from(users).where(eq(users.id, req.userId!)).limit(1);
 
+    setReportFirm((req as any)._reportFirm);
+
     const html = generateFnaReport({ client, analysis, advisor, includeCover: req.query.cover === "true" });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.send(html);
@@ -54,6 +64,7 @@ r.get("/:clientId/net-worth", async (req: AuthRequest, res: Response) => {
     if (!client) return res.status(404).json({ message: "Not found" });
 
     const netWorth = await db.select().from(netWorthEntries).where(eq(netWorthEntries.clientId, +req.params.clientId));
+    setReportFirm((req as any)._reportFirm);
     const html = generateNetWorthReport({ client, netWorth, includeCover: req.query.cover === "true" });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.send(html);
@@ -78,6 +89,7 @@ r.get("/:clientId/comprehensive", async (req: AuthRequest, res: Response) => {
     ]);
 
     const insurance = insuranceList[0] ?? null;
+    setReportFirm((req as any)._reportFirm);
     const html = generateComprehensiveReport({ client, advisor: advisor[0], netWorth, insurance, debts, education });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.send(html);
@@ -142,7 +154,7 @@ r.get("/:clientId/retirement", async (req: AuthRequest, res: Response) => {
       const lifeExpectancy = ret?.lifeExpectancy ?? 90;
       const desiredIncome  = Number(ret?.desiredRetirementIncome ?? client.desiredRetirementIncome ?? 50000);
       const nwRows = await db.select().from(netWorthEntries).where(eq(netWorthEntries.clientId, +req.params.clientId));
-const rrsp = nwRows.filter((e: any) => e.type === "asset" && e.category === "RRSP")
+const rrsp = nwRows.filter((e: any) => e.type === "asset" && ["RRSP","LIRA","RRIF","LIF"].includes(e.category))
   .reduce((s: number, e: any) => s + Number(e.value || 0), 0)
   + Number(ret?.rrspBalance ?? ret?.currentSavings ?? 0);
 const tfsa = nwRows.filter((e: any) => e.type === "asset" && e.category === "TFSA")
@@ -212,6 +224,8 @@ const annualContrib = Number(ret?.annualContribution ?? 0);
       console.error("[retirement report sim]", simErr);
     }
 
+    setReportFirm((req as any)._reportFirm);
+
     const html = generateRetirementReport({ client: d.client, retirement: d.retirement, sim: simulation, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -222,6 +236,7 @@ r.get("/:clientId/insurance", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateInsuranceReport({ client: d.client, insurance: d.insurance, products: [], includeCover: req.query.cover === "true" });
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -232,6 +247,7 @@ r.get("/:clientId/cash-flow", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateCashFlowReport({ client: d.client, expenses: d.expenses, retirement: d.retirement, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -242,6 +258,7 @@ r.get("/:clientId/asset-allocation", async (req: AuthRequest, res: Response) => 
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateAssetAllocationReport({ client: d.client, netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -252,6 +269,7 @@ r.get("/:clientId/retirement-readiness", async (req: AuthRequest, res: Response)
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateRetirementReadinessReport({ client: d.client, retirement: d.retirement, expenses: d.expenses, netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -262,6 +280,7 @@ r.get("/:clientId/goal-status", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateGoalStatusReport({ client: d.client, plans: [], education: d.education, retirement: d.retirement, netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -272,6 +291,7 @@ r.get("/:clientId/insurance-audit", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateInsuranceAuditReport({ client: d.client, insurance: d.insurance, products: [], netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -282,6 +302,7 @@ r.get("/:clientId/estate-summary", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateEstateSummaryReport({ client: d.client, estateNotes: d.estateNotes, netWorth: d.netWorth, products: [], advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -292,6 +313,7 @@ r.get("/:clientId/tax-strategy", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateTaxStrategyReport({ client: d.client, taxNotes: d.taxNotes, netWorth: d.netWorth, retirement: d.retirement, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err) { console.error(err); res.status(500).json({ message: "Failed" }); }
@@ -301,6 +323,7 @@ r.get("/:clientId/one-page", async (req: AuthRequest, res: Response) => {
   try {
     const d = await fetchClientFpData(+req.params.clientId, req.userId!);
     if (!d) return res.status(404).json({ message: "Not found" });
+    setReportFirm((req as any)._reportFirm);
     const html = generateOnePagePlan({ client: d.client, netWorth: d.netWorth, retirement: d.retirement, insurance: d.insurance, plans: [], education: d.education, aiRecs: [], expenses: d.expenses, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
     res.setHeader("Content-Type", "text/html; charset=utf-8"); res.send(html);
   } catch (err: any) { console.error("REPORT ERROR:", err?.message); res.status(500).json({ message: err?.message ?? "Failed" }); }

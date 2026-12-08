@@ -48,6 +48,10 @@ r.post("/clients/:id/pensions", async (req: AuthRequest, res: Response) => {
     isVested: body.isVested ?? true,
     subscriberOwner: body.subscriberOwner || "primary",
     notes: body.notes || null,
+    contributionStartAge: body.contributionStartAge ? Number(body.contributionStartAge) : null,
+    noLongerContributing: !!body.noLongerContributing,
+    avgAnnualReturn: body.avgAnnualReturn !== "" && body.avgAnnualReturn != null ? String(body.avgAnnualReturn) : null,
+    annualContribution: body.annualContribution !== "" && body.annualContribution != null ? String(body.annualContribution) : null,
   }).returning();
   res.status(201).json(row);
   } catch (e: any) { res.status(500).json({ message: safeMsg(e) }); }
@@ -55,12 +59,12 @@ r.post("/clients/:id/pensions", async (req: AuthRequest, res: Response) => {
 
 r.patch("/pensions/:id", async (req: AuthRequest, res: Response) => {
   try {
-  const [ex] = await db.select({ id: pensionPlans.id, clientId: pensionPlans.clientId })
-    .from(pensionPlans).where(eq(pensionPlans.id, +req.params.id));
+  const [ex] = await db.select().from(pensionPlans).where(eq(pensionPlans.id, +req.params.id));
   let _owns = false;
   try { _owns = !ex ? false : await ownsClient(ex.clientId, req.userId!); } catch (e: any) { return res.status(500).json({ message: safeMsg(e) }); }
   if (!ex || !_owns) return res.status(404).json({ message: "Not found" });
-  const body = req.body;
+  // Partial updates (e.g. the retirement-age auto-sync) must not blank the fields they don't mention.
+  const body = { ...ex, ...req.body };
   const [u] = await db.update(pensionPlans).set({
     pensionType: body.pensionType,
     employerName: body.employerName || null,
@@ -79,6 +83,10 @@ r.patch("/pensions/:id", async (req: AuthRequest, res: Response) => {
     isVested: body.isVested ?? true,
     subscriberOwner: body.subscriberOwner || "primary",
     notes: body.notes || null,
+    contributionStartAge: body.contributionStartAge ? Number(body.contributionStartAge) : null,
+    noLongerContributing: !!body.noLongerContributing,
+    avgAnnualReturn: body.avgAnnualReturn !== "" && body.avgAnnualReturn != null ? String(body.avgAnnualReturn) : null,
+    annualContribution: body.annualContribution !== "" && body.annualContribution != null ? String(body.annualContribution) : null,
     updatedAt: new Date(),
   } as any).where(eq(pensionPlans.id, ex.id)).returning();
   res.json(u);

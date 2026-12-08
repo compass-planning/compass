@@ -15,6 +15,7 @@
  */
 
 import React, { useState } from "react";
+import { useNetWorthEntries } from "@/hooks/use-plans";
 import { UsRetirementPanel } from "@/components/planning/UsRetirementPanel";
 import {
   DollarSign,
@@ -232,7 +233,7 @@ function RunButton({
 function Panel401k({ clientId, prefill }: { clientId: number; prefill?: any }) {
   const [form, setForm] = useState({
     age: String(prefill?.age ?? "45"),
-    currentBalance: "0",
+    currentBalance:     String(prefill?.k401Balance ?? "0"),
     contributionsMade: "0",
     annualContribution: "23500",
     employerMatch: "0",
@@ -373,7 +374,7 @@ function PanelIra({ clientId, prefill }: { clientId: number; prefill?: any }) {
     age: String(prefill?.age ?? "45"),
     filingStatus: "single",
     magi: String(prefill?.wagesIncome ?? "100000"),
-    currentRothBalance: "0",
+    currentRothBalance:  String(prefill?.rothIraBalance ?? "0"),
     contributionsMade: "0",
     annualContribution: "7000",
     marginalRate: "0.22",
@@ -1257,8 +1258,8 @@ function PanelRothConversion({ clientId, prefill }: { clientId: number; prefill?
     ssClaimAge: "67",
     filingStatus: "single",
     usState: prefill?.usState ?? "CA",
-    tradIraBalance: "0",
-    rothBalance: "0",
+    tradIraBalance:   String(prefill?.pretaxBalance ?? "0"),
+    rothBalance:      String(prefill?.rothBalance ?? "0"),
     ordinaryIncome: String(prefill?.wagesIncome ?? "80000"),
   });
   const [result, setResult] = useState<any>(null);
@@ -1415,25 +1416,49 @@ function PanelRothConversion({ clientId, prefill }: { clientId: number; prefill?
 
 // ── Main UsTaxTab component ───────────────────────────────────────────────────
 
-export function UsTaxTab({ clientId, client }: { clientId: number; client?: any }) {
+export function UsTaxTab({ clientId, client, person = "primary" }: { clientId: number; client?: any; person?: "primary" | "spouse" | "combined" }) {
   const [activeSubTab, setActiveSubTab] = useState<UsSubTab>("projection");
+  const { data: nwEntries = [] } = useNetWorthEntries(clientId);
 
-  // Build prefill from client record
-  const dob = client?.dateOfBirth;
+  // Build prefill from the client record for the selected person (Combined = household totals, primary's age)
+  const who: "primary" | "spouse" = person === "spouse" ? "spouse" : "primary";
+  const dob = who === "spouse" ? client?.spouseDateOfBirth : client?.dateOfBirth;
   const age = dob ? new Date().getFullYear() - new Date(dob).getFullYear() : 45;
   const birthYear = dob ? new Date(dob).getFullYear() : new Date().getFullYear() - age;
+  const incP = Number(client?.annualIncome ?? 0), incS = Number(client?.spouseAnnualIncome ?? 0);
+  const desP = Number(client?.desiredRetirementIncome ?? 0), desS = Number(client?.spouseDesiredRetirementIncome ?? 0);
+  const income = person === "combined" ? incP + incS : who === "spouse" ? incS : incP;
+  const desired = person === "combined" ? desP + desS : who === "spouse" ? desS : desP;
+
+  // Account balances for the selected person: what they own + half of joint; Combined = everything
+  const shareOf = (o: any) => {
+    if (person === "combined") return 1;
+    const x = String(o ?? "primary").toLowerCase();
+    return x === who ? 1 : x === "joint" ? 0.5 : 0;
+  };
+  const nwSum = (cats: string[]) => (nwEntries as any[])
+    .filter(e => e.type !== "liability" && cats.includes(e.category))
+    .reduce((s: number, e: any) => s + Number(e.value || 0) * shareOf(e.owner), 0);
+  const bal = (cats: string[]) => String(Math.round(nwSum(cats)));
+  const PRETAX = ["401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
+  const ROTH = ["Roth IRA", "Roth 401(k)"];
 
   const prefill = {
+    pretaxBalance: bal(PRETAX),
+    rothBalance: bal(ROTH),
+    taxableBalance: bal(["Brokerage (Taxable)", "Non-Registered"]),
+    k401Balance: bal(["401(k)", "403(b)"]),
+    rothIraBalance: bal(["Roth IRA"]),
     age: age,
     birthYear: birthYear,
-    retirementAge: client?.retirementAge ?? 65,
-    annualIncome: Number(client?.annualIncome ?? 0),
-    wagesIncome: Number(client?.annualIncome ?? 0),
-    desiredRetirementIncome: Number(client?.desiredRetirementIncome ?? 0),
+    retirementAge: (who === "spouse" ? client?.spouseRetirementAge : client?.retirementAge) ?? 65,
+    annualIncome: income,
+    wagesIncome: income,
+    desiredRetirementIncome: desired,
     usState: client?.usState ?? "CA",
-    filingStatus: client?.filingStatus ?? "single",
-    spouseBirthYear: client?.spouseDateOfBirth
-      ? new Date(client.spouseDateOfBirth).getFullYear()
+    filingStatus: client?.filingStatus ?? (person === "combined" && client?.spouseFirstName ? "mfj" : "single"),
+    spouseBirthYear: (who === "spouse" ? client?.dateOfBirth : client?.spouseDateOfBirth)
+      ? new Date(who === "spouse" ? client.dateOfBirth : client.spouseDateOfBirth).getFullYear()
       : birthYear - 2,
   };
 
@@ -1463,12 +1488,12 @@ export function UsTaxTab({ clientId, client }: { clientId: number; client?: any 
       </div>
 
       <div className="animate-in fade-in duration-200">
-        {activeSubTab === "projection" && <PanelProjection clientId={clientId} prefill={prefill} />}
-        {activeSubTab === "401k" && <Panel401k clientId={clientId} prefill={prefill} />}
-        {activeSubTab === "ira" && <PanelIra clientId={clientId} prefill={prefill} />}
+        {activeSubTab === "projection" && <PanelProjection key={person} clientId={clientId} prefill={prefill} />}
+        {activeSubTab === "401k" && <Panel401k key={person} clientId={clientId} prefill={prefill} />}
+        {activeSubTab === "ira" && <PanelIra key={person} clientId={clientId} prefill={prefill} />}
         {activeSubTab === "capgains" && <PanelCapGains clientId={clientId} client={client} />}
-        {activeSubTab === "ss" && <PanelSS clientId={clientId} prefill={prefill} />}
-        {activeSubTab === "roth" && <PanelRothConversion clientId={clientId} prefill={prefill} />}
+        {activeSubTab === "ss" && <PanelSS key={person} clientId={clientId} prefill={prefill} />}
+        {activeSubTab === "roth" && <PanelRothConversion key={person} clientId={clientId} prefill={prefill} />}
         {activeSubTab === "retirement" && <UsRetirementPanel clientId={clientId} client={client} />}
       </div>
     </div>
