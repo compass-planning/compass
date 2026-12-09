@@ -775,7 +775,7 @@ export const cashFlowBudgets = pgTable("cash_flow_budgets", {
 // Enables AI recommendations on income type, taxability, splitting, and CPP deferral.
 export const incomeSourceTypes = [
   "employment", "self_employment", "rental", "corporate_dividend",
-  "cpp", "oas", "defined_benefit_pension", "defined_contribution_pension",
+  "cpp", "oas", "us_social_security", "defined_benefit_pension", "defined_contribution_pension",
   "annuity", "us_registered", "cash", "other",
 ] as const;
 export type IncomeSourceType = typeof incomeSourceTypes[number];

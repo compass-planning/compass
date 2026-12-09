@@ -1116,12 +1116,12 @@ export function RetirementTab({
   const [checkupLoading, setCheckupLoading] = useState(false);
   const [checkupError, setCheckupError] = useState<string | null>(null);
 
-  const runCheckup = async () => {
+  const runCheckup = async (projId?: number) => {
     setCheckupLoading(true);
     setCheckupError(null);
     try {
       const token = localStorage.getItem("fp_token") ?? "";
-      const res = await fetch(`/api/crm/reports/${clientId}/retirement`, {
+      const res = await fetch(`/api/crm/reports/${clientId}/retirement${projId ? `?projectionId=${projId}` : view === "spouse" ? "?person=spouse" : ""}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`Report error: ${res.status}`);
@@ -1337,7 +1337,7 @@ export function RetirementTab({
         <div className="flex gap-2 items-center">
           {checkupError && <span className="text-xs text-red-500">{checkupError}</span>}
           <button
-            onClick={runCheckup}
+            onClick={() => runCheckup()}
             disabled={checkupLoading}
             className="px-4 py-2 text-sm border border-gray-200 rounded-lg text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
           >
@@ -1474,6 +1474,7 @@ export function RetirementTab({
                   )}
                 </div>
                 <div className="flex gap-1.5">
+                  <button onClick={() => proj.id && runCheckup(proj.id)} disabled={checkupLoading} className="text-xs px-2.5 py-1 border border-blue-200 rounded-lg text-blue-700 hover:bg-blue-50 disabled:opacity-50">Checkup</button>
                   <button
                     onClick={() => setEditing(proj)}
                     className="text-xs px-2.5 py-1 border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-100"

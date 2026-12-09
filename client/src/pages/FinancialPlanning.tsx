@@ -2539,9 +2539,47 @@ function CapitalGainsPanel({ clientId, client, person = "primary" }: {
 // PANEL: Income Splitting Optimizer
 // ============================================================================
 
-function IncomeSplittingPanel({ clientId, prefill, person = "primary", primaryLabel = "Primary", spouseLabel = "Spouse" }: {
-  clientId: number; prefill?: any; person?: string; primaryLabel?: string; spouseLabel?: string;
+function IncomeSplittingPanel({ clientId, client, prefill, person = "primary", primaryLabel = "Primary", spouseLabel = "Spouse" }: {
+  clientId: number; client?: any; prefill?: any; person?: string; primaryLabel?: string; spouseLabel?: string;
 }) {
+  const [incSources, setIncSources] = useState<any[]>([]);
+  useEffect(() => {
+    api.get<any[]>(`/api/clients/${clientId}/income-sources`).then(d => setIncSources(Array.isArray(d) ? d : [])).catch(() => setIncSources([]));
+  }, [clientId]);
+  const { data: splitNw = [] } = useNetWorthEntries(clientId);
+
+  // Pull each spouse's income, eligible pension income and age from the client's data
+  const pullFromData = () => {
+    const thisYear = new Date().getFullYear();
+    const ageOf = (dob?: string) => dob ? thisYear - new Date(dob).getFullYear() : null;
+    const people = [
+      { key: "primary", name: client?.firstName || primaryLabel, age: ageOf(client?.dateOfBirth), base: Number(client?.annualIncome ?? 0) },
+      { key: "spouse",  name: client?.spouseFirstName || spouseLabel, age: ageOf(client?.spouseDateOfBirth), base: Number(client?.spouseAnnualIncome ?? 0) },
+    ];
+    const RRIF_F: Record<number, number> = { 71: 0.0528, 72: 0.054, 73: 0.0553, 74: 0.0567, 75: 0.0582, 76: 0.0598, 77: 0.0617, 78: 0.0636, 79: 0.0658, 80: 0.0682, 81: 0.0708, 82: 0.0738, 83: 0.0771, 84: 0.0808, 85: 0.0851, 86: 0.0899, 87: 0.0955, 88: 0.1021, 89: 0.1099, 90: 0.1192, 91: 0.1306, 92: 0.1449, 93: 0.1634, 94: 0.1879 };
+    const rrifMin = (age: number, bal: number) => age < 71 ? bal / Math.max(1, 90 - age) : bal * (RRIF_F[Math.min(age, 94)] ?? 0.2);
+    const PENSION_TYPES = ["defined_benefit_pension", "defined_contribution_pension", "annuity"];
+    const out = people.map(p => {
+      const age = p.age ?? 65;
+      const share = (o: any) => { const x = String(o ?? "primary").toLowerCase(); return x === p.key ? 1 : x === "joint" ? 0.5 : 0; };
+      const active = incSources.filter(x => share(x.owner) > 0 && (x.startAge == null || age >= Number(x.startAge)) && (x.endAge == null || age <= Number(x.endAge)));
+      const weight = (x: any) => x.taxability === "non_taxable" ? 0 : x.taxability === "capital_gain" ? 0.5 : 1;
+      const srcIncome = active.filter(x => x.sourceType !== "cash").reduce((a, x) => a + Number(x.annualAmount || 0) * weight(x) * share(x.owner), 0);
+      const srcPension = active.filter(x => PENSION_TYPES.includes(x.sourceType)).reduce((a, x) => a + Number(x.annualAmount || 0) * share(x.owner), 0);
+      // RRIF / LIF accounts pay the CRA minimum; that income counts as eligible pension income from age 65
+      const rrifBal = (splitNw as any[]).filter(e => e.type !== "liability" && ["RRIF", "LIF"].includes(e.category))
+        .reduce((a, e) => a + Number(e.value || 0) * share(e.owner), 0);
+      const rrifInc = rrifBal > 0 ? rrifMin(age, rrifBal) : 0;
+      const income = (active.length > 0 ? srcIncome : p.base) + rrifInc;
+      const pension = srcPension + (age >= 65 ? rrifInc : 0);
+      return { ...p, age, income: Math.round(income), pension: Math.round(pension) };
+    });
+    const hasSp = !!client?.spouseFirstName;
+    if (!hasSp) return null;
+    const [a, b] = out;
+    const hi = a.income >= b.income ? a : b, lo = hi === a ? b : a;
+    return { higherIncome: String(hi.income), lowerIncome: String(lo.income), pensionIncome: String(hi.pension), age: String(Math.max(a.age, b.age)), higherName: hi.name, lowerName: lo.name };
+  };
   const t = translations[useLocale().locale as "en"|"fr"] ?? translations.en;
   const [analyses, setAnalyses] = useState<any[]>([]);
   const [loading, setLoading]   = useState(true);
@@ -2553,6 +2591,7 @@ function IncomeSplittingPanel({ clientId, prefill, person = "primary", primaryLa
     label: "", higherIncome: "0", lowerIncome: "0",
     pensionIncome: "0", age: "65", province: "ON",
   });
+  const [pulled, setPulled] = useState<{ higherName: string; lowerName: string } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -2566,15 +2605,17 @@ function IncomeSplittingPanel({ clientId, prefill, person = "primary", primaryLa
   useEffect(() => { load(); }, [clientId]);
 
   const openNew = () => {
+    const pf = pullFromData();
     setEditingId(null);
     setForm({
       label: `Income Splitting Analysis ${new Date().getFullYear()}`,
-      higherIncome: prefill?.higherIncome ?? "0",
-      lowerIncome:  prefill?.lowerIncome  ?? "0",
-      pensionIncome: "0",
-      age: prefill?.age ?? "65",
+      higherIncome: pf?.higherIncome ?? prefill?.higherIncome ?? "0",
+      lowerIncome:  pf?.lowerIncome  ?? prefill?.lowerIncome  ?? "0",
+      pensionIncome: pf?.pensionIncome ?? "0",
+      age: pf?.age ?? prefill?.age ?? "65",
       province: prefill?.province ?? "ON",
     });
+    setPulled(pf ? { higherName: pf.higherName, lowerName: pf.lowerName } : null);
     setShowForm(true);
   };
 
@@ -2637,19 +2678,19 @@ function IncomeSplittingPanel({ clientId, prefill, person = "primary", primaryLa
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-gray-500 block mb-1">{primaryLabel} Income ($)</label>
+                  <label className="text-xs font-semibold text-gray-500 block mb-1">{pulled?.higherName ?? primaryLabel} Income ($){pulled ? " · higher" : ""}</label>
                   <input type="number" value={form.higherIncome}
                     onChange={e => setForm(f => ({ ...f, higherIncome: e.target.value }))}
                     className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm" placeholder="0" />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-gray-500 block mb-1">{spouseLabel} Income ($)</label>
+                  <label className="text-xs font-semibold text-gray-500 block mb-1">{pulled?.lowerName ?? spouseLabel} Income ($){pulled ? " · lower" : ""}</label>
                   <input type="number" value={form.lowerIncome}
                     onChange={e => setForm(f => ({ ...f, lowerIncome: e.target.value }))}
                     className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm" placeholder="0" />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-gray-500 block mb-1">Eligible Pension Income ($)</label>
+                  <label className="text-xs font-semibold text-gray-500 block mb-1">Eligible Pension Income ($){pulled ? ` · ${pulled.higherName}` : ""}</label>
                   <input type="number" value={form.pensionIncome}
                     onChange={e => setForm(f => ({ ...f, pensionIncome: e.target.value }))}
                     className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm" placeholder="0" />
@@ -2851,7 +2892,7 @@ export function TaxTab({ clientId, client, person: personProp, t = translations.
         {activeSubTab === "tfsa"       && <TfsaRoomPanel        clientId={clientId} prefill={activePrefill} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} />}
         {activeSubTab === "projection" && <TaxProjectionPanel   clientId={clientId} prefillPrimary={prefillPrimary} prefillSpouse={hasSpouse ? prefillSpouse : undefined} prefillBoth={prefillBoth} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} t={t} />}
         {activeSubTab === "capgains"   && <CapitalGainsPanel    clientId={clientId} client={client} person={person} />}
-        {activeSubTab === "splitting"  && <IncomeSplittingPanel clientId={clientId} prefill={activePrefill} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} />}
+        {activeSubTab === "splitting"  && <IncomeSplittingPanel clientId={clientId} client={client} prefill={activePrefill} person={person} primaryLabel={primaryLabel} spouseLabel={spouseLabel} />}
       </div>
     </div>
   );

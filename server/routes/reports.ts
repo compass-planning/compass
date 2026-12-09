@@ -102,7 +102,12 @@ r.get("/:clientId/comprehensive", async (req: AuthRequest, res: Response) => {
 
 
 // ── Helper: fetch all FP data ─────────────────────────────────────────────────
-async function fetchClientFpData(clientId: number, userId: number) {
+// Which retirement projection a report should use: ?projectionId=… wins, then ?person=primary|spouse, else the first
+const selFrom = (req: any): { projectionId?: number; person?: string } => ({
+  projectionId: req.query?.projectionId ? +req.query.projectionId : undefined,
+  person: typeof req.query?.person === "string" ? req.query.person : undefined,
+});
+async function fetchClientFpData(clientId: number, userId: number, sel: { projectionId?: number; person?: string } = {}) {
   const client = await getClient(clientId, userId);
   if (!client) return null;
   const [netWorth, insuranceList, debts, education, retirementList, taxNotesList, estateNotesList, expensesList, advisor] = await Promise.all([
@@ -122,7 +127,9 @@ async function fetchClientFpData(clientId: number, userId: number) {
     debts, education,
     expenses: expensesList as any,
     insurance: insuranceList[0] ?? null,
-    retirement: retirementList[0] ?? null,
+    retirement: (sel.projectionId ? retirementList.find((x: any) => x.id === sel.projectionId) : undefined)
+      ?? (sel.person ? retirementList.find((x: any) => ((x as any).person ?? "primary") === sel.person) : undefined)
+      ?? retirementList[0] ?? null,
     taxNotes: taxNotesList,
     estateNotes: estateNotesList,
     advisor: advisor[0] ?? null,
@@ -132,7 +139,7 @@ async function fetchClientFpData(clientId: number, userId: number) {
 // GET /api/reports/:clientId/retirement
 r.get("/:clientId/retirement", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
 
     // Run live Monte Carlo so report reflects current data
@@ -234,7 +241,7 @@ const annualContrib = Number(ret?.annualContribution ?? 0);
 // GET /api/reports/:clientId/insurance
 r.get("/:clientId/insurance", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateInsuranceReport({ client: d.client, insurance: d.insurance, products: [], includeCover: req.query.cover === "true" });
@@ -245,7 +252,7 @@ r.get("/:clientId/insurance", async (req: AuthRequest, res: Response) => {
 // GET /api/reports/:clientId/cash-flow
 r.get("/:clientId/cash-flow", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateCashFlowReport({ client: d.client, expenses: d.expenses, retirement: d.retirement, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -256,7 +263,7 @@ r.get("/:clientId/cash-flow", async (req: AuthRequest, res: Response) => {
 // GET /api/reports/:clientId/asset-allocation
 r.get("/:clientId/asset-allocation", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateAssetAllocationReport({ client: d.client, netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -267,7 +274,7 @@ r.get("/:clientId/asset-allocation", async (req: AuthRequest, res: Response) => 
 // GET /api/reports/:clientId/retirement-readiness
 r.get("/:clientId/retirement-readiness", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateRetirementReadinessReport({ client: d.client, retirement: d.retirement, expenses: d.expenses, netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -278,7 +285,7 @@ r.get("/:clientId/retirement-readiness", async (req: AuthRequest, res: Response)
 // GET /api/reports/:clientId/goal-status
 r.get("/:clientId/goal-status", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateGoalStatusReport({ client: d.client, plans: [], education: d.education, retirement: d.retirement, netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -289,7 +296,7 @@ r.get("/:clientId/goal-status", async (req: AuthRequest, res: Response) => {
 // GET /api/reports/:clientId/insurance-audit
 r.get("/:clientId/insurance-audit", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateInsuranceAuditReport({ client: d.client, insurance: d.insurance, products: [], netWorth: d.netWorth, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -300,7 +307,7 @@ r.get("/:clientId/insurance-audit", async (req: AuthRequest, res: Response) => {
 // GET /api/reports/:clientId/estate-summary
 r.get("/:clientId/estate-summary", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateEstateSummaryReport({ client: d.client, estateNotes: d.estateNotes, netWorth: d.netWorth, products: [], advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -311,7 +318,7 @@ r.get("/:clientId/estate-summary", async (req: AuthRequest, res: Response) => {
 // GET /api/reports/:clientId/tax-strategy
 r.get("/:clientId/tax-strategy", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateTaxStrategyReport({ client: d.client, taxNotes: d.taxNotes, netWorth: d.netWorth, retirement: d.retirement, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);
@@ -321,7 +328,7 @@ r.get("/:clientId/tax-strategy", async (req: AuthRequest, res: Response) => {
 
 r.get("/:clientId/one-page", async (req: AuthRequest, res: Response) => {
   try {
-    const d = await fetchClientFpData(+req.params.clientId, req.userId!);
+    const d = await fetchClientFpData(+req.params.clientId, req.userId!, selFrom(req));
     if (!d) return res.status(404).json({ message: "Not found" });
     setReportFirm((req as any)._reportFirm);
     const html = generateOnePagePlan({ client: d.client, netWorth: d.netWorth, retirement: d.retirement, insurance: d.insurance, plans: [], education: d.education, aiRecs: [], expenses: d.expenses, advisor: d.advisor, generatedAt: new Date().toISOString(), includeCover: req.query.cover === "true" } as any);

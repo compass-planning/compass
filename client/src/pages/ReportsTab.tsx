@@ -104,6 +104,12 @@ export function ReportsTab({ clientId, t = translations.en, locale = 'en' }: { c
   async function fetchHtml(section: ReportSection): Promise<string> {
     const sections = section.sections[0] === "all" ? "all" : section.sections;
     try {
+      // The One-Page Summary has its own one-page generator (the planning report would print every section)
+      if (section.id === "one-page") {
+        const r1 = await fetch(`/api/reports/${clientId}/one-page`, { headers: { Authorization: `Bearer ${token()}` }, credentials: "include" });
+        if (r1.ok) return r1.text();
+        return `<p style="color:red;padding:20px;font-family:sans-serif;"><strong>One-page report failed</strong> (HTTP ${r1.status})</p>`;
+      }
       const res = await fetch(`/api/planning/report/${clientId}`, {
         method: "POST",
         headers: {

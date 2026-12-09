@@ -95,79 +95,103 @@ export function analyzeCapitalGains(
 // ── Income Splitting ──────────────────────────────────────────────────────────
 
 export function analyzeIncomeSplitting(
-  selfIncome:           number,
-  spouseIncome:         number,
+  selfIncome: number,
+  spouseIncome: number,
   eligiblePensionIncome: number,
-  selfRrspBalance:      number,
-  spouseRrspBalance:    number,
-  yearsToRetirement:    number,
-  province:             string,
+  selfRrspBalance: number,
+  spouseRrspBalance: number,
+  yearsToRetirement: number,
+  province: string,
+  age?: number,
 ): IncomeSplittingAnalysis {
   const provinceCode = resolveProvinceCode(province);
-  const bpa          = getBenefitRate("bpa_federal");
+  const bpa = getBenefitRate("bpa_federal");
+  const money = (n: number) => "$" + Math.round(n).toLocaleString();
+  const horizon = Math.max(1, yearsToRetirement);
 
-  const currentSelf   = calculateCombinedTax(selfIncome,   provinceCode, bpa).totalTax;
+  const currentSelf = calculateCombinedTax(selfIncome, provinceCode, bpa).totalTax;
   const currentSpouse = calculateCombinedTax(spouseIncome, provinceCode, bpa).totalTax;
-  const currentTotal  = currentSelf + currentSpouse;
+  const currentTotal = currentSelf + currentSpouse;
 
-  // Try pension splitting (50% of eligible pension income)
+  const highEarner = Math.max(selfIncome, spouseIncome);
+  const lowEarner = Math.min(selfIncome, spouseIncome);
+  const incomeGap = highEarner - lowEarner;
+  const taxFor = (hi: number, lo: number) =>
+    calculateCombinedTax(Math.max(0, hi), provinceCode, bpa).totalTax +
+    calculateCombinedTax(Math.max(0, lo), provinceCode, bpa).totalTax;
+
+  // 1. Pension income splitting (T1032): up to 50% of eligible pension income
   if (eligiblePensionIncome > 0) {
-    const transferred      = eligiblePensionIncome * 0.5;
-    const adjSelf          = selfIncome   - transferred;
-    const adjSpouse        = spouseIncome + transferred;
-    const splitSelf        = calculateCombinedTax(Math.max(0, adjSelf),   provinceCode, bpa).totalTax;
-    const splitSpouse      = calculateCombinedTax(adjSpouse, provinceCode, bpa).totalTax;
-    const optimizedTotal   = splitSelf + splitSpouse;
-    const annualSavings    = currentTotal - optimizedTotal;
-
+    const transferred = Math.min(eligiblePensionIncome * 0.5, incomeGap / 2);
+    const optimizedTotal = taxFor(highEarner - transferred, lowEarner + transferred);
+    const annualSavings = currentTotal - optimizedTotal;
     if (annualSavings > 500) {
       return {
-        strategy:             "pension_split",
-        currentCombinedTax:   currentTotal,
+        strategy: "pension_split",
+        currentCombinedTax: currentTotal,
         optimizedCombinedTax: optimizedTotal,
-        annualTaxSavings:     annualSavings,
-        lifetimeTaxSavings:   annualSavings * Math.max(0, yearsToRetirement),
-        details: `Transferring $${transferred.toLocaleString()} (50% of eligible pension income) ` +
-                 `to spouse reduces combined tax by $${annualSavings.toLocaleString()} per year. ` +
-                 `File T1032 Election jointly on both returns.`,
+        annualTaxSavings: annualSavings,
+        lifetimeTaxSavings: annualSavings * horizon,
+        details:
+          `Transferring ${money(transferred)} of eligible pension income to the lower-income spouse ` +
+          `reduces combined tax by ${money(annualSavings)} per year. File Form T1032 jointly on both returns.`,
       };
     }
   }
 
-  // Try spousal RRSP (shift income to lower-earning spouse in retirement)
-  const incomeGap = Math.abs(selfIncome - spouseIncome);
-  if (incomeGap > 20_000 && selfRrspBalance > 0) {
-    const highEarner        = selfIncome > spouseIncome ? selfIncome : spouseIncome;
-    const lowEarner         = selfIncome > spouseIncome ? spouseIncome : selfIncome;
-    const shiftAmount       = Math.min(incomeGap * 0.5, highEarner * 0.15);
-    const adjHigh           = highEarner  - shiftAmount;
-    const adjLow            = lowEarner   + shiftAmount;
-    const spousalSelf       = calculateCombinedTax(adjHigh, provinceCode, bpa).totalTax;
-    const spousalSpouse     = calculateCombinedTax(adjLow,  provinceCode, bpa).totalTax;
-    const optimizedTotal    = spousalSelf + spousalSpouse;
-    const annualSavings     = currentTotal - optimizedTotal;
-
+  // 2. Spousal RRSP (only while the contributor can still contribute, i.e. under 72)
+  const canContribute = age === undefined || age < 72;
+  if (canContribute && incomeGap > 20_000) {
+    const shiftAmount = Math.min(incomeGap * 0.5, highEarner * 0.15);
+    const optimizedTotal = taxFor(highEarner - shiftAmount, lowEarner + shiftAmount);
+    const annualSavings = currentTotal - optimizedTotal;
     if (annualSavings > 200) {
       return {
-        strategy:             "spousal_rrsp",
-        currentCombinedTax:   currentTotal,
+        strategy: "spousal_rrsp",
+        currentCombinedTax: currentTotal,
         optimizedCombinedTax: optimizedTotal,
-        annualTaxSavings:     annualSavings,
-        lifetimeTaxSavings:   annualSavings * Math.max(0, yearsToRetirement),
-        details: `Contributing to a spousal RRSP now shifts approximately $${shiftAmount.toLocaleString()} ` +
-                 `of future retirement income to the lower-earning spouse, saving an estimated ` +
-                 `$${annualSavings.toLocaleString()}/yr in combined taxes after the 3-year attribution rule.`,
+        annualTaxSavings: annualSavings,
+        lifetimeTaxSavings: annualSavings * horizon,
+        details:
+          `Contributing to a spousal RRSP shifts about ${money(shiftAmount)} of future retirement income ` +
+          `to the lower-income spouse, saving an estimated ${money(annualSavings)}/yr in combined tax ` +
+          `after the 3-year attribution rule.`,
+      };
+    }
+  }
+
+  // 3. Retired / over the contribution age with a large gap: illustrate pension splitting
+  if (incomeGap > 20_000) {
+    const transferred = Math.min(incomeGap / 2, highEarner * 0.5);
+    const optimizedTotal = taxFor(highEarner - transferred, lowEarner + transferred);
+    const annualSavings = currentTotal - optimizedTotal;
+    if (annualSavings > 200) {
+      return {
+        strategy: "pension_split",
+        currentCombinedTax: currentTotal,
+        optimizedCombinedTax: optimizedTotal,
+        annualTaxSavings: annualSavings,
+        lifetimeTaxSavings: annualSavings * horizon,
+        details:
+          `Illustration: if about ${money(transferred * 2)} of the higher earner's income is eligible pension ` +
+          `income (RRIF/LIF/annuity income at 65+, or registered pension), splitting ${money(transferred)} ` +
+          `to the lower-income spouse would save about ${money(annualSavings)} per year. ` +
+          `Enter the eligible pension income above for an exact figure. Other options: a prescribed-rate ` +
+          `loan for non-registered investments, and CPP sharing.`,
       };
     }
   }
 
   return {
-    strategy:             "none",
-    currentCombinedTax:   currentTotal,
+    strategy: "none",
+    currentCombinedTax: currentTotal,
     optimizedCombinedTax: currentTotal,
-    annualTaxSavings:     0,
-    lifetimeTaxSavings:   0,
-    details: "Incomes are similar enough that splitting strategies offer minimal benefit at current levels.",
+    annualTaxSavings: 0,
+    lifetimeTaxSavings: 0,
+    details:
+      incomeGap <= 20_000
+        ? "Incomes are similar enough that splitting strategies offer minimal benefit at current levels."
+        : "No splitting strategy produced a meaningful saving on these inputs.",
   };
 }
 

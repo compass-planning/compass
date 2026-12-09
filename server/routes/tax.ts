@@ -250,15 +250,15 @@ taxRouter.post("/:clientId/income-splitting", async (req, res) => {
     const age = Number(input.age || 65);
     const province = String(input.province || "ON");
 
-    // analyzeIncomeSplitting(selfIncome, spouseIncome, eligiblePensionIncome, selfRrspBalance, spouseRrspBalance, age, province)
     const result = analyzeIncomeSplitting(
       selfIncome,
       spouseIncome,
       eligiblePensionIncome,
       selfRrspBalance,
       spouseRrspBalance,
+      Math.max(1, 90 - age),
+      province,
       age,
-      province
     );
     
     res.json(result);

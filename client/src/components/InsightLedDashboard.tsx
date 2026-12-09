@@ -243,6 +243,8 @@ export interface InsightLedDashboardProps {
 export function InsightLedDashboard({ clientId, client, onNavigate, solo = false, t = translations.en }: InsightLedDashboardProps) {
   const [ov, setOv] = useState<Overview | null>(null);
   const [nw, setNw] = useState<NWEntry[]>([]);
+  const [projs, setProjs] = useState<any[]>([]);
+  const [expRows, setExpRows] = useState<any[]>([]);
   const [person, setPerson] = useState<"combined" | "primary" | "spouse">("combined");
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [errMsg, setErrMsg] = useState<string>("");
@@ -265,6 +267,12 @@ export function InsightLedDashboard({ clientId, client, onNavigate, solo = false
         setStatus("error");
       });
     return () => { alive = false; };
+  }, [clientId]);
+
+  // Saved retirement plans + household expenses, so the dashboard reflects the actual plan
+  useEffect(() => {
+    api.get<any[]>(`/api/clients/${clientId}/retirement`).then(r => setProjs(Array.isArray(r) ? r : [])).catch(() => setProjs([]));
+    api.get<any[]>(`/api/clients/${clientId}/expenses`).then(r => setExpRows(Array.isArray(r) ? r : [])).catch(() => setExpRows([]));
   }, [clientId]);
 
   const headerInfo = useMemo(() => {
@@ -334,16 +342,41 @@ export function InsightLedDashboard({ clientId, client, onNavigate, solo = false
 
   const cashFlowData = useMemo(() => {
     const monthlyIncome = headerInfo.totalIncome > 0 ? Math.round(headerInfo.totalIncome / 12) : 0;
-    const monthlyExpense = monthlyIncome > 0 ? Math.round(monthlyIncome * 0.7) : 0;
+    const actualExp = expRows.reduce((s: number, e: any) => s + safeNum(e.monthlyAmount), 0);
+    const monthlyExpense = actualExp > 0 ? Math.round(actualExp) : monthlyIncome > 0 ? Math.round(monthlyIncome * 0.7) : 0;
     const months = ["Sep", "Oct", "Nov", "Dec", "Jan", "Feb"];
     return months.map(m => ({
       month: m,
       income: monthlyIncome,
       expenses: monthlyExpense,
     }));
-  }, [headerInfo]);
+  }, [headerInfo, expRows]);
 
-  const scorecard = useMemo(() => (ov ? buildScorecard(ov, t) : []), [ov, t]);
+  const planRows = useMemo(() => projs.map((p: any) => ({
+    id: p.id,
+    who: (p.person ?? "primary") === "spouse" ? (client.spouseFirstName ?? "Spouse") : client.firstName,
+    label: p.label || "Retirement plan",
+    retAge: Number(p.retirementAge || 0),
+    projected: safeNum(p.projectedBalance),
+    surplus: safeNum(p.shortfallSurplus),
+    success: safeNum(p.successRate),
+    desired: safeNum(p.desiredRetirementIncome),
+  })), [projs, client]);
+
+  const scorecard = useMemo(() => {
+    if (!ov) return [];
+    const s = buildScorecard(ov, t);
+    const rates = planRows.map(r => r.success).filter(x => x > 0);
+    if (rates.length && s.length) {
+      const low = Math.min(...rates);
+      const g = low >= 85 ? { g: "A", pct: 95, color: "var(--accent-green)" }
+        : low >= 70 ? { g: "B+", pct: 80, color: "var(--accent-green)" }
+        : low >= 50 ? { g: "B", pct: 65, color: "var(--accent-amber)" }
+        : { g: "C", pct: 40, color: "var(--accent-rose)" };
+      s[0] = { ...s[0], grade: g.g, pct: g.pct, color: g.color, caption: `${Math.round(low)}% plan success` };
+    }
+    return s;
+  }, [ov, t, planRows]);
   const insights = useMemo(() => (ov ? buildInsights(ov, t) : []), [ov]);
 
   if (status === "loading") {
@@ -444,6 +477,40 @@ export function InsightLedDashboard({ clientId, client, onNavigate, solo = false
               );
             })}
           </div>
+        </section>
+
+        <section className="fp-insightled-card p-6">
+          <h2 className="text-sm font-semibold text-[var(--text-secondary)] mb-4 uppercase tracking-widest">Retirement Plan</h2>
+          {planRows.length === 0 ? (
+            <p className="text-sm text-[var(--text-secondary)]">No retirement plan saved yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-[11px] uppercase tracking-wide text-[var(--text-secondary)]">
+                    <th className="py-1 pr-4 font-medium">Plan</th>
+                    <th className="py-1 pr-4 font-medium">At age</th>
+                    <th className="py-1 pr-4 font-medium text-right">Projected</th>
+                    <th className="py-1 pr-4 font-medium text-right">Desired / yr</th>
+                    <th className="py-1 pr-4 font-medium text-right">Surplus / shortfall</th>
+                    <th className="py-1 font-medium text-right">Success</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {planRows.map(r => (
+                    <tr key={r.id} className="border-t border-[var(--border-subtle)]">
+                      <td className="py-2 pr-4"><span className="font-medium text-[var(--text-primary)]">{r.who}</span> <span className="text-[var(--text-secondary)]">· {r.label}</span></td>
+                      <td className="py-2 pr-4 font-mono">{r.retAge || "—"}</td>
+                      <td className="py-2 pr-4 font-mono text-right">{r.projected ? formatCurrency(r.projected) : "—"}</td>
+                      <td className="py-2 pr-4 font-mono text-right">{r.desired ? formatCurrency(r.desired) : "—"}</td>
+                      <td className="py-2 pr-4 font-mono text-right" style={{ color: r.surplus >= 0 ? "var(--accent-green)" : "var(--accent-rose)" }}>{r.surplus ? formatCurrency(r.surplus) : "—"}</td>
+                      <td className="py-2 font-mono text-right">{r.success ? `${Math.round(r.success)}%` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
 
         <section className="fp-insightled-card p-6">

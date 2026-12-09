@@ -19,6 +19,7 @@ const SOURCE_TYPE_LABELS: Record<string, { en: string; fr: string }> = {
   corporate_dividend:          { en: "Corporate Dividends",      fr: "Dividendes corporatifs" },
   cpp:                         { en: "CPP / QPP",                fr: "RPC / RRQ" },
   oas:                         { en: "OAS",                      fr: "SV" },
+  us_social_security:          { en: "US Social Security",       fr: "Sécurité sociale américaine" },
   defined_benefit_pension:     { en: "Defined Benefit Pension",  fr: "Retraite à prestations déterminées" },
   defined_contribution_pension:{ en: "Defined Contribution Pension", fr: "Retraite à cotisations déterminées" },
   annuity:                     { en: "Annuity",                  fr: "Rente" },

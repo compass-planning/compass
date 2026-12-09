@@ -110,7 +110,9 @@ async function fetchClientFpData(req: any, clientId: number) {
     debts, education,
     expenses: expensesList as any,
     insurance: insuranceList[0] ?? null,
-    retirement: retirementList[0] ?? null,
+    retirement: (req.query?.projectionId ? retirementList.find((x: any) => x.id === +req.query.projectionId) : undefined)
+      ?? (typeof req.query?.person === "string" ? retirementList.find((x: any) => ((x as any).person ?? "primary") === req.query.person) : undefined)
+      ?? retirementList[0] ?? null,
     taxNotes: taxNotesList,
     estateNotes: estateNotesList,
     advisor: req._reportAdvisor ?? advisor[0] ?? null,
