@@ -2740,9 +2740,12 @@ function IncomeSplittingPanel({ clientId, prefill, person = "primary", primaryLa
 // MAIN TAX TAB COMPONENT
 // ============================================================================
 
-export function TaxTab({ clientId, client, person: personProp = "primary", t = translations.en }: { clientId: number; client?: any; person?: string; t?: T }) {
+export function TaxTab({ clientId, client, person: personProp, t = translations.en }: { clientId: number; client?: any; person?: string; t?: T }) {
   const [activeSubTab, setActiveSubTab] = useState<TaxSubTab>("projection");
-  const person = (personProp === "spouse" ? "spouse" : personProp === "combined" ? "both" : "primary") as "primary" | "spouse" | "both";
+  // Opened without a person (Full FP view / CRM household): show our own Primary / Spouse / Combined selector
+  const [localPerson, setLocalPerson] = useState<"primary" | "spouse" | "combined">("primary");
+  const effPerson = personProp ?? localPerson;
+  const person = (effPerson === "spouse" ? "spouse" : effPerson === "combined" ? "both" : "primary") as "primary" | "spouse" | "both";
   const taxSubTabs = makeTaxSubTabs(t);
   const { data: projections = [] } = useRetirementProjections(clientId);
   const retAll = projections as any[];
@@ -2818,6 +2821,14 @@ export function TaxTab({ clientId, client, person: personProp = "primary", t = t
     <div className="space-y-6 animate-in fade-in duration-300 px-1">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
         <h2 className="text-xl font-display font-bold">{t.taxEstate.taxPlanning}</h2>
+        {personProp === undefined && !!client?.spouseFirstName && (
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium">
+            {([["primary", client.firstName], ["spouse", client.spouseFirstName], ["combined", "Combined"]] as const).map(([k, label]) => (
+              <button key={k} type="button" onClick={() => setLocalPerson(k)}
+                className={`px-3 py-1.5 rounded-md transition ${localPerson === k ? "bg-slate-800 text-white" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex gap-1 p-1 bg-muted/50 rounded-xl overflow-x-auto flex-wrap">

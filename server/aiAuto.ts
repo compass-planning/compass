@@ -26,7 +26,7 @@ const TICK_MS  = () => envNum("AI_AUTO_INTERVAL_MS", 60_000);
 const QUIET_S  = () => envNum("AI_AUTO_QUIET_SECONDS", 120);
 const GAP_MIN  = () => envNum("AI_AUTO_MIN_GAP_MINUTES", 15);
 const MAX_DAY  = () => envNum("AI_AUTO_MAX_RUNS_PER_DAY", 6);
-const MODEL    = () => process.env.AI_AUTO_MODEL || "claude-sonnet-4-6";
+const MODEL    = () => process.env.AI_AUTO_MODEL || "claude-sonnet-5-5";
 const API_URL  = () => process.env.ANTHROPIC_API_URL || "https://api.anthropic.com/v1/messages";
 const num = (v: unknown) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
 const rows = (r: any): any[] => (Array.isArray(r) ? r : r?.rows ?? []);

@@ -60,7 +60,7 @@ meetingsRouter.post("/api/meetings/:id/audio", isAuthenticated, audioBodyParser,
     let summary = "";
     try {
       const msg = await anthropic.messages.create({
-        model: "claude-haiku-4-5-20251001",
+        model: "claude-haiku-5-5",
         max_tokens: 1024,
         system: "Summarize this client meeting transcript for a financial advisor's notes. Extract key action items and decisions. Be concise.",
         messages: [{ role: "user", content: transcript }],

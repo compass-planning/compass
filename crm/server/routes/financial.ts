@@ -747,7 +747,7 @@ r.post("/clients/:id/ai-recommendations/generate", async (req: any, res: Respons
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-6",
+        model: "claude-sonnet-5-5",
         max_tokens: 2000,
         system: `You are a senior Canadian Certified Financial Planner (CFP). Generate specific, actionable financial planning recommendations for a Canadian client based on their actual data. Each recommendation must be specific to their situation — not generic advice.\n\nRespond ONLY with a valid JSON array. No preamble, no markdown, no explanation outside the JSON.\n\nEach recommendation object must have:\n- category: one of "retirement" | "tax" | "insurance" | "estate" | "savings" | "debt" | "investment"  \n- priority: one of "high" | "medium" | "low"\n- title: concise action title (max 60 chars)\n- content: specific advice referencing their actual numbers (2-3 sentences)\n\nGenerate 4-7 recommendations. Prioritize the most impactful issues first.`,
         messages: [{
@@ -1467,7 +1467,7 @@ r.post("/clients/:clientId/generate-plan-stream", async (req: any, res: Response
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
-        model: "claude-sonnet-4-6", max_tokens: 8000, stream: true,
+        model: "claude-sonnet-5-5", max_tokens: 8000, stream: true,
         system: `You are a senior Canadian CFP. Output ONLY a raw JSON object — no markdown fences, no preamble, no text outside the JSON. Be concise: narratives max 2 sentences, max 3 recommendations per section, max 5 priorityActions total.`,
         messages: [{ role: "user", content: `Generate a financial plan JSON for this client. Data:\n\n${JSON.stringify(context, null, 2)}\n\nReturn ONLY this JSON (keep string values concise — under 150 chars each):\n{"executiveSummary":{"score":1,"headline":"","narrative":"","keyStrengths":[],"keyGaps":[]},"sections":[{"id":"retirement","title":"","score":1,"status":"on_track","narrative":"","recommendations":[{"priority":"high","action":"","impact":"","timeline":"immediate"}]}],"priorityActions":[{"rank":1,"title":"","description":"","section":"","priority":"high","timeline":""}],"disclaimer":""}` }],
       }),
@@ -1614,7 +1614,7 @@ r.post("/clients/:clientId/generate-plan", async (req: any, res: Response) => {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
-        model: "claude-sonnet-4-6", max_tokens: 8000,
+        model: "claude-sonnet-5-5", max_tokens: 8000,
         system: `You are a senior Canadian Certified Financial Planner (CFP) with 20 years of experience. Generate a comprehensive written financial plan for a Canadian client. Your analysis must be specific, quantitative where data is available, and written in clear advisor language suitable for client presentation. Respond ONLY with a valid JSON object — no preamble, no markdown fences, no explanation outside the JSON.`,
         messages: [{ role: "user", content: `Generate a comprehensive financial plan. Client data:\n\n${JSON.stringify(trimmedContext, null, 2)}\n\nReturn JSON with: executiveSummary (score 1-5, headline, narrative 3-4 paragraphs, keyStrengths[], keyGaps[]), sections[] (id, title, score 1-5, status, narrative, recommendations[{priority, action, impact, timeline}]), priorityActions[] (rank 1-5, title, description, section, priority, timeline), disclaimer string.` }],
       }),

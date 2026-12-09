@@ -262,7 +262,7 @@ export async function processTranscriptWithAI(
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
   const message = await anthropic.messages.create({
-    model: "claude-sonnet-4-6",
+    model: "claude-sonnet-5-5",
     max_tokens: 4096,
     system: systemPrompt,
     messages: [
@@ -293,7 +293,7 @@ export async function processTranscriptWithAI(
     logger.error("Meeting intelligence: JSON parse failed, attempting repair", parseErr);
     try {
       const repairMsg = await anthropic.messages.create({
-        model: "claude-haiku-4-5-20251001",
+        model: "claude-haiku-5-5",
         max_tokens: 4096,
         system: "Fix the following broken JSON so it is valid. Return ONLY the corrected JSON, nothing else.",
         messages: [{ role: "user", content: cleaned }],

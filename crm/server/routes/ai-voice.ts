@@ -50,7 +50,7 @@ r.post("/meeting-summary", async (req: any, res: Response) => {
 
   try {
     const message = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
+      model: "claude-sonnet-5-5",
       max_tokens: 2048,
       system: `You are a financial planning assistant for a Canadian advisory CRM. Extract key planning information from an advisor-client meeting transcript.
 
@@ -108,7 +108,7 @@ r.post("/voice-field", async (req: any, res: Response) => {
 
   try {
     const message = await anthropic.messages.create({
-      model: "claude-haiku-4-5-20251001",
+      model: "claude-haiku-5-5",
       max_tokens: 128,
       system: `You are a data-entry assistant for a Canadian financial planning app.
 Extract just the field value from natural speech. Return ONLY valid JSON: { "value": "<extracted value>" }
@@ -162,7 +162,7 @@ r.post("/voice-fill", async (req: any, res: Response) => {
 
   try {
     const message = await anthropic.messages.create({
-      model: "claude-haiku-4-5-20251001",
+      model: "claude-haiku-5-5",
       max_tokens: 512,
       system: `You are a data-entry assistant for a Canadian financial planning CRM.
 The user will speak a description of a financial record. Extract the relevant field values.
@@ -260,7 +260,7 @@ r.post("/intake-transcript", async (req: any, res: Response) => {
   try {
 
     const message = await anthropic.messages.create({
-      model:      "claude-sonnet-4-6",
+      model:      "claude-sonnet-5-5",
       max_tokens: 1024,
       system: `You are a financial advisor assistant. Extract client profile information from an intake conversation.
 
@@ -301,7 +301,7 @@ r.post("/needs-analysis-transcript", async (req: any, res: Response) => {
   try {
 
     const message = await anthropic.messages.create({
-      model:      "claude-sonnet-4-6",
+      model:      "claude-sonnet-5-5",
       max_tokens: 1024,
       system: `You are a Canadian financial advisor assistant. Extract insurance needs analysis data from a conversation.
 

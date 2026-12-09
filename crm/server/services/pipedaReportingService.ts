@@ -397,7 +397,7 @@ export async function generatePipedaCompliantNarrative(
 
   let success      = true;
   let errorMessage: string | undefined;
-  let model        = "claude-sonnet-4-20250514";
+  let model        = "claude-sonnet-5-5";
   let inputTokens  = 0;
   let outputTokens = 0;
 

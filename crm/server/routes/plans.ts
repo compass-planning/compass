@@ -2124,7 +2124,7 @@ Education Savings: ${education.length > 0 ? education.map(e => `${e.childName}: 
 Return a JSON object with a "recommendations" key containing an array. Each item: {"category": "retirement|insurance|debt|education|investment|tax|estate", "title": "Short title", "content": "Detailed recommendation", "priority": "high|medium|low"}. Example: {"recommendations": [...]}`;
 
       const response = await anthropic.messages.create({
-        model: "claude-haiku-4-5-20251001",
+        model: "claude-haiku-5-5",
         max_tokens: 1024,
         system: "You are a certified Canadian financial planner. Return ONLY valid JSON — no markdown, no prose.",
         messages: [{ role: "user", content: prompt }],

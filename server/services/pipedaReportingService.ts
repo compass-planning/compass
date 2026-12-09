@@ -245,7 +245,7 @@ Produce your analysis as valid JSON matching the schema in your instructions.
 Include no dollar amounts anywhere in your response.`;
 
   const response = await client.messages.create({
-    model: "claude-sonnet-4-20250514",
+    model: "claude-sonnet-5-5",
     max_tokens: 1200,
     system: SYSTEM_PROMPT,
     messages: [{ role: "user", content: userMessage }],
@@ -308,7 +308,7 @@ export async function generatePipedaCompliantNarrative(
 
   // Step 5: Build audit trail
   const narrativeMeta: NarrativeMeta = {
-    model:        "claude-sonnet-4-20250514",
+    model:        "claude-sonnet-5-5",
     inputTokens,
     outputTokens,
     generatedAt:  new Date().toISOString(),

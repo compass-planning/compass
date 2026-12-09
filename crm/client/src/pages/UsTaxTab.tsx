@@ -1416,8 +1416,10 @@ function PanelRothConversion({ clientId, prefill }: { clientId: number; prefill?
 
 // ── Main UsTaxTab component ───────────────────────────────────────────────────
 
-export function UsTaxTab({ clientId, client, person = "primary" }: { clientId: number; client?: any; person?: "primary" | "spouse" | "combined" }) {
+export function UsTaxTab({ clientId, client, person: personProp }: { clientId: number; client?: any; person?: "primary" | "spouse" | "combined" }) {
   const [activeSubTab, setActiveSubTab] = useState<UsSubTab>("projection");
+  const [localPerson, setLocalPerson] = useState<"primary" | "spouse" | "combined">("primary");
+  const person = personProp ?? localPerson;
   const { data: nwEntries = [] } = useNetWorthEntries(clientId);
 
   // Build prefill from the client record for the selected person (Combined = household totals, primary's age)
@@ -1466,6 +1468,14 @@ export function UsTaxTab({ clientId, client, person = "primary" }: { clientId: n
     <div className="space-y-6 animate-in fade-in duration-300 px-1">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
         <h2 className="text-xl font-display font-bold">US Tax Planning</h2>
+        {personProp === undefined && !!client?.spouseFirstName && (
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium">
+            {([["primary", client.firstName], ["spouse", client.spouseFirstName], ["combined", "Combined"]] as const).map(([k, label]) => (
+              <button key={k} type="button" onClick={() => setLocalPerson(k)}
+                className={`px-3 py-1.5 rounded-md transition ${localPerson === k ? "bg-slate-800 text-white" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>
+            ))}
+          </div>
+        )}
         <span className="text-xs px-2 py-1 bg-blue-100 text-blue-700 rounded-full font-semibold">
           {client?.usState ?? "US"} — {client?.filingStatus ?? "single"}
         </span>

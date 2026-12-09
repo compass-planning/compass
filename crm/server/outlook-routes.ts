@@ -252,7 +252,7 @@ export function registerOutlookRoutes(app: Express) {
         const Anthropic = (await import("@anthropic-ai/sdk")).default;
         const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
         const msg = await anthropic.messages.create({
-          model: "claude-haiku-4-5-20251001",
+          model: "claude-haiku-5-5",
           max_tokens: 1024,
           system: "Summarize this client meeting transcript for a financial advisor's notes. Extract key discussion points, decisions made, and action items. Format with clear sections.",
           messages: [{ role: "user", content: transcriptText }],
