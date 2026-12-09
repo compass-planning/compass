@@ -35,6 +35,8 @@ export interface EngineInput {
   rrifBalance?:            number;   // subset of rrspBalance held in RRIF/LIF: CRA minimums from year 1
   usPretaxBalance?:        number;   // subset of rrspBalance in 401(k)/Traditional IRA etc: IRS RMDs
   usRmdStartAge?:          number;   // 73 (born before 1960) or 75
+  // RRSP-meltdown plan: forced annual draws (nominal $) per pre-tax pool between startAge and endAge (inclusive), while retired
+  meltdownDraws?:          Array<{ pool: 'rrsp' | 'rrif' | 'us'; draw: number; startAge: number; endAge: number }>;
   tfsaBalance:             number;
   nonRegBalance:           number;
   nonRegTaxType:           NonRegTaxType;
@@ -82,7 +84,8 @@ export interface YearResult {
   pensionIncome:     number;
   bridgeIncome:      number;
   rrifWithdrawal:    number;   // mandatory minimum
-  rrifExtra:         number;   // voluntary above minimum
+  rrifExtra:         number;   // voluntary above minimum (includes any meltdown draw)
+  meltdownWithdrawal?: number; // planned meltdown draw above the minimums
   tfsaWithdrawal:    number;
   nonRegWithdrawal:  number;
   totalGrossIncome:  number;
@@ -474,15 +477,35 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
     let drawRrsp = minRrsp, drawRrif = minRrif, drawUs = minUs;
     let rrifMin    = minRrsp + minRrif + minUs;
     let rrifExtra  = 0;
+    let meltExtra  = 0;
+    let tfsaParked = 0;
     let tfsaDraw   = 0;
     let nonRegDraw = 0;
+
+    // ── RRSP-meltdown plan: forced draws above the minimums (retired years only) ──
+    if (isRetired && input.meltdownDraws && input.meltdownDraws.length) {
+      for (const pool of ['rrsp', 'rrif', 'us'] as const) {
+        const want = input.meltdownDraws
+          .filter(m => m.pool === pool && age >= m.startAge && age <= m.endAge)
+          .reduce((a, m) => a + Math.max(0, m.draw), 0);
+        if (want <= 0) continue;
+        const bal = pool === 'rrsp' ? rrsp : pool === 'rrif' ? rrif : usPre;
+        const cur = pool === 'rrsp' ? drawRrsp : pool === 'rrif' ? drawRrif : drawUs;
+        const target = Math.min(bal, Math.max(cur, want));
+        const top = target - cur;
+        if (top <= 0) continue;
+        if (pool === 'rrsp') drawRrsp = target; else if (pool === 'rrif') drawRrif = target; else drawUs = target;
+        meltExtra += top;
+      }
+      rrifExtra += meltExtra;
+    }
 
     // ── Desired spending in nominal $ ────────────────────────────────────────
     const desiredNom = isRetired ? desiredRetirementIncome * nominalMult : 0;
 
     if (isRetired) {
       // Total guaranteed income at this year
-      const guaranteedNom = cppNom + oasNomGross + pensionNom + bridgeNom + rrifMin;
+      const guaranteedNom = cppNom + oasNomGross + pensionNom + bridgeNom + rrifMin + meltExtra;
 
       // Desired after-tax spending → gross up to estimate needed gross income
       // Use effective tax rate approximation: for most retirees ~20-28% effective rate
@@ -520,6 +543,7 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
         const annualTfsaRoom = 7000;
         const excess = Math.min(annualTfsaRoom, rrifMin - desiredGross);
         tfsa = tfsa + excess;
+        tfsaParked = excess;
       }
     }
 
@@ -551,6 +575,16 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
     const rrspBeforeUpdate   = rrsp + rrif + usPre;
     const tfsaBeforeUpdate   = tfsa;
     const nonRegBeforeUpdate = nonReg;
+
+    // Meltdown draws beyond what spending needs are reinvested after tax: TFSA room first, then non-registered
+    if (isRetired && meltExtra > 0) {
+      const reinvest = Math.max(0, Math.min(netIncome - desiredNom, meltExtra));
+      const toTfsa   = Math.min(reinvest, Math.max(0, 7000 - tfsaParked));
+      const toNon    = reinvest - toTfsa;
+      tfsa   += toTfsa;
+      nonReg += toNon;
+      acb    += toNon;
+    }
 
     // ── Update account balances ───────────────────────────────────────────────
     if (!isRetired) {
@@ -615,6 +649,7 @@ export function runCanadianProjection(input: EngineInput): EngineResult {
       bridgeIncome:  Math.round(bridgeNom),
       rrifWithdrawal:Math.round(rrifMin),
       rrifExtra:     Math.round(rrifExtra),
+      meltdownWithdrawal: Math.round(meltExtra),
       tfsaWithdrawal:Math.round(tfsaDraw),
       nonRegWithdrawal: Math.round(nonRegDraw),
       totalGrossIncome: Math.round(empNom + cppNom + oasNomGross + pensionNom + bridgeNom + rrifTotal + tfsaDraw + nonRegDraw),

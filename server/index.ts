@@ -61,6 +61,17 @@ async function runMigrations() {
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS account_ids jsonb`,
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS rrif_balance numeric(15,2)`,
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS us_pretax_balance numeric(15,2)`,
+    `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS meltdown_scenario_ids jsonb`,
+    `CREATE TABLE IF NOT EXISTS meltdown_scenarios (
+  id serial PRIMARY KEY,
+  client_id integer NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  person text NOT NULL DEFAULT 'primary',
+  name text NOT NULL,
+  description text,
+  allocations jsonb NOT NULL DEFAULT '[]'::jsonb,
+  created_at timestamp DEFAULT now(),
+  updated_at timestamp DEFAULT now()
+)`,
     `ALTER TABLE ai_recommendations ADD COLUMN IF NOT EXISTS run_id TEXT`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS spouse_pension_type TEXT`,
     `ALTER TABLE clients ADD COLUMN IF NOT EXISTS client_type TEXT NOT NULL DEFAULT 'personal'`,

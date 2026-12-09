@@ -420,6 +420,16 @@ export function RetirementProjectionForm({
     queryFn: () => apiFetch(`/api/crm/clients/${clientId}`),
     enabled: !!clientId && clientId > 0,
   });
+  const { data: meltSaved = [] } = useQuery<any[]>({
+    queryKey: [`/api/crm/clients/${clientId}/meltdown-scenarios`],
+    queryFn: () => apiFetch(`/api/crm/clients/${clientId}/meltdown-scenarios`).catch(() => []),
+    enabled: !!clientId && clientId > 0,
+  });
+  // Saved RRSP-meltdown scenarios ticked for this projection (their draws feed the engine)
+  const [meltIds, setMeltIds] = useState<number[]>(() => {
+    const m = (projection as any)?.meltdownScenarioIds;
+    return Array.isArray(m) ? m.map(Number) : [];
+  });
   const RRSP_CATS = ["RRSP", "LIRA", "RRIF", "LIF", "401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
   const TFSA_CATS = ["TFSA", "Roth IRA", "Roth 401(k)"];
     const NONREG_CATS = ["Non-Registered", "Brokerage (Taxable)"];
@@ -497,6 +507,7 @@ export function RetirementProjectionForm({
       const body: Record<string, unknown> = {
         person: personSel,
         accountIds: acctIds ? { ids: acctIds, amounts: acctAmts } : null,
+        meltdownScenarioIds: meltIds,
         label: f.label || undefined,
         currentAge: +f.currentAge,
         retirementAge: +f.retirementAge,
@@ -848,6 +859,46 @@ export function RetirementProjectionForm({
           </>
         )}
       </div>
+
+      {/* ── RRSP meltdown scenarios (built in the Meltdown tab) ─────────────────── */}
+      {(() => {
+        const mine = (meltSaved as any[]).filter((s: any) => s.person === personSel || s.person === "combined");
+        const picked = mine.filter((s: any) => meltIds.includes(Number(s.id)));
+        const seen = new Map<number, string>(); const clash: string[] = [];
+        picked.forEach((s: any) => (s.allocations ?? []).forEach((a: any) => {
+          if (seen.has(a.accountId)) clash.push(a.accountName || `account ${a.accountId}`); else seen.set(a.accountId, s.name);
+        }));
+        const toggleMelt = (id: number) => setMeltIds((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
+        return (
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3" data-testid="retirement-meltdown-picker">
+            <div>
+              <p className="text-sm font-semibold text-slate-800">RRSP meltdown scenarios</p>
+              <p className="text-[11px] text-slate-500">Tick the saved meltdown scenarios this projection should use. Their yearly draws are applied from the account balances during retirement, and the extra after-tax cash is reinvested.</p>
+            </div>
+            {mine.length === 0 ? (
+              <p className="text-xs text-slate-500">No saved meltdown scenarios for this person yet. Build one under Retirement → Meltdown and it will appear here.</p>
+            ) : (
+              <div className="space-y-1">
+                {mine.map((s: any) => {
+                  const total = (s.allocations ?? []).reduce((t: number, a: any) => t + Number(a.draw || 0), 0);
+                  const names = (s.allocations ?? []).map((a: any) => a.accountName).filter(Boolean).join(", ");
+                  const ages = (s.allocations ?? []).length ? `${Math.min(...s.allocations.map((a: any) => Number(a.startAge)))}–${Math.max(...s.allocations.map((a: any) => Number(a.endAge)))}` : "";
+                  return (
+                    <label key={s.id} className="flex items-center gap-2 text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer" data-testid={`retirement-meltdown-${s.id}`}>
+                      <input type="checkbox" checked={meltIds.includes(Number(s.id))} onChange={() => toggleMelt(Number(s.id))} />
+                      <span className="flex-1 truncate">{s.name} <span className="text-[11px] text-slate-400">· {names || "no accounts"}</span></span>
+                      <span className="text-[11px] text-slate-500 font-mono">${Math.round(total).toLocaleString("en-CA")}/yr{ages ? ` · ages ${ages}` : ""}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            {clash.length > 0 && <p className="text-xs text-amber-600">More than one ticked scenario draws from {Array.from(new Set(clash)).join(", ")}. Only the first ticked scenario is used for each account.</p>}
+            {picked.length > 0 && <p className="text-[11px] text-slate-500">Applied when the projection is saved or recalculated: the year-by-year results, tax and balances include these draws. The quick summary cards above use the standard assumptions.</p>}
+          </div>
+        );
+      })()}
+
 
       <Section title={t.netWorth.portfolio}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

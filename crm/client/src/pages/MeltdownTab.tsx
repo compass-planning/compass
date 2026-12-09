@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/hooks/use-toast";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart, Bar, LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
@@ -77,56 +77,64 @@ const OAS_THRESHOLD = 90997;
 const OAS_FULL = 8400;
 const CPP_FULL = 14400;
 
+type Kind = "rrsp" | "rrif" | "us";
+const kindOf = (cat: string): Kind => ["RRIF", "LIF"].includes(cat) ? "rrif" : US_PRETAX_CATS.includes(cat) ? "us" : "rrsp";
+// RRIF/LIF accounts pay the CRA minimum every year (1/(90-age) under 71)
+const rrifFactor = (age: number) => age < 71 ? 1 / Math.max(1, 90 - age) : (RRIF_MIN[Math.min(age, 95)] ?? 0.20);
+
+interface SimAcct { id: number; kind: Kind; balance: number; draw: number; start: number; end: number }
+
 interface SimResult {
   rows: Array<{
     age: number; rrspDraw: number; rrifMin: number;
     cpp: number; oas: number; pension: number; nonReg: number;
     taxableIncome: number; tax: number; oasClawback: number; marginalRate: number;
     rrspBal: number; tfsaBal: number; nonRegBal: number;
-    toTfsa: number; toNonReg: number;
+    toTfsa: number; toNonReg: number; draws: Record<number, number>;
   }>;
   totals: { lifetimeTax: number; oasClawback: number; estateAfterTax: number };
 }
 
+/** Every registered account is simulated together: draws stack into one household taxable income each year. */
 function simulate(opts: {
-  startAge: number; endAge: number;
-  rrspStart: number; tfsaStart: number; nonRegStart: number;
+  startAge: number; endAge: number; accts: SimAcct[];
+  tfsaStart: number; nonRegStart: number;
   pensionIncome: number; cppAge: number; oasAge: number;
-  meltdownDraw: number; meltdownStart: number; meltdownEnd: number;
-  growth: number; tfsaRoom: number;
-  usAccount?: boolean; rmdStartAge?: number;
+  growth: number; tfsaRoom: number; rmdStartAge: number;
 }): SimResult {
   const r = opts.growth;
-  let rrsp = opts.rrspStart, tfsa = opts.tfsaStart, nonReg = opts.nonRegStart;
+  const bal: Record<number, number> = {};
+  opts.accts.forEach(a => { bal[a.id] = a.balance; });
+  let tfsa = opts.tfsaStart, nonReg = opts.nonRegStart;
   let lifetimeTax = 0, oasClawbackTotal = 0;
   const rows: SimResult["rows"] = [];
 
   for (let age = opts.startAge; age <= opts.endAge; age++) {
-    rrsp *= (1 + r); tfsa *= (1 + r); nonReg *= (1 + r);
+    tfsa *= (1 + r); nonReg *= (1 + r);
     const cpp = age >= opts.cppAge ? CPP_FULL : 0;
     const oasGross = age >= opts.oasAge ? OAS_FULL : 0;
     const pension = opts.pensionIncome;
 
-    let rrspDraw = 0;
-    let rrifMin = 0;
-    if (opts.usAccount) {
-      // US plans: RMD from the IRS Uniform Lifetime table (no RRIF conversion at 71).
-      if (age >= (opts.rmdStartAge ?? 73)) rrifMin = rrsp / (US_RMD_DIV[age] ?? 8.9);
-      const continueMeltdown = age >= opts.meltdownStart && age <= opts.meltdownEnd ? opts.meltdownDraw : 0;
-      rrspDraw = Math.max(rrifMin, continueMeltdown);
-    } else if (age >= 71) {
-      // After 71, RRSP is converted to RRIF — minimum withdrawal applies.
-      rrifMin = rrsp * (RRIF_MIN[age] ?? 0.20);
-      const continueMeltdown = age <= opts.meltdownEnd ? opts.meltdownDraw : 0;
-      rrspDraw = Math.max(rrifMin, continueMeltdown);
-    } else if (age >= opts.meltdownStart && age <= opts.meltdownEnd) {
-      rrspDraw = opts.meltdownDraw;
+    let rrspDraw = 0, rrifMin = 0;
+    const draws: Record<number, number> = {};
+    for (const a of opts.accts) {
+      bal[a.id] *= (1 + r);
+      let min = 0;
+      if (a.kind === "us") {
+        if (age >= opts.rmdStartAge) min = bal[a.id] / (US_RMD_DIV[age] ?? 8.9);
+      } else if (a.kind === "rrif") {
+        min = bal[a.id] * rrifFactor(age);
+      } else if (age >= 71) {
+        min = bal[a.id] * (RRIF_MIN[age] ?? 0.20);
+      }
+      const forced = age >= a.start && age <= a.end ? a.draw : 0;
+      const d = Math.min(bal[a.id], Math.max(min, forced));
+      bal[a.id] -= d;
+      draws[a.id] = Math.round(d);
+      rrspDraw += d; rrifMin += min;
     }
-    rrspDraw = Math.min(rrspDraw, rrsp);
-    rrsp -= rrspDraw;
 
     const nonRegIncome = nonReg * 0.025;
-
     const taxableIncome = rrspDraw + cpp + oasGross + pension + nonRegIncome;
     const oasClawback = oasGross > 0 && taxableIncome > OAS_THRESHOLD
       ? Math.min(oasGross, (taxableIncome - OAS_THRESHOLD) * 0.15)
@@ -149,13 +157,14 @@ function simulate(opts: {
 
     lifetimeTax += tax;
     oasClawbackTotal += oasClawback;
+    const regTotal = Object.values(bal).reduce((s, v) => s + v, 0);
     rows.push({
       age, rrspDraw: Math.round(rrspDraw), rrifMin: Math.round(rrifMin),
       cpp, oas: Math.round(oasNet), pension, nonReg: Math.round(nonRegIncome),
       taxableIncome: Math.round(taxableIncome), tax, oasClawback: Math.round(oasClawback),
       marginalRate: mRate,
-      rrspBal: Math.round(rrsp), tfsaBal: Math.round(tfsa), nonRegBal: Math.round(nonReg),
-      toTfsa: Math.round(toTfsa), toNonReg: Math.round(toNonReg),
+      rrspBal: Math.round(regTotal), tfsaBal: Math.round(tfsa), nonRegBal: Math.round(nonReg),
+      toTfsa: Math.round(toTfsa), toNonReg: Math.round(toNonReg), draws,
     });
   }
   const finalEstate = rows[rows.length - 1];
@@ -230,15 +239,30 @@ const fmt$ = (n: number) => (n < 0 ? "-" : "") + "$" + Math.round(Math.abs(n)).t
 const fmtK = (n: number) => "$" + Math.round(n / 1000) + "k";
 const LINE_COLORS = ["#94a3b8", "#06b6d4", "#2563eb", "#7c3aed", "#f59e0b", "#10b981", "#ef4444", "#db2777"];
 
-/** A meltdown scenario: annual RRSP draw from `start` to `end` age. */
-interface Scenario { id: string; name: string; desc: string; draw: number; start: number; end: number; custom?: boolean }
+/** Per-account draw plan inside a scenario. */
+interface Alloc { on: boolean; draw: number; start: number; end: number }
+/** A scenario you built — saved to the client's file (each holds a plan for any number of accounts). */
+interface Custom {
+  id: string; dbId?: number; name: string; desc: string;
+  allocs: Record<number, Alloc>; status: "saved" | "saving" | "error";
+}
+/** What gets simulated: a built-in preset or one of your saved scenarios, as draws per account. */
+interface Scenario {
+  id: string; name: string; desc: string; custom: boolean; status?: Custom["status"];
+  plan: Record<number, { draw: number; start: number; end: number }>;
+}
+interface SavedRow { id: number; person: string; name: string; description: string | null; allocations: any[] }
 
 export function MeltdownTab({ clientId, client, person }: Props) {
-  // Each registered account (RRSP / LIRA / RRIF / LIF) is modelled on its own — never combined with the others.
-  const [accountId, setAccountId] = useState<number | null>(null);
+  const qc = useQueryClient();
   const [balanceOv, setBalanceOv] = useState<Record<number, number | undefined>>({});
-  const [customByAcct, setCustomByAcct] = useState<Record<number, Scenario[]>>({});
-  const [activeByAcct, setActiveByAcct] = useState<Record<number, string>>({});
+  const [activeId, setActiveId] = useState<string>("moderate");
+  const [custom, setCustom] = useState<Custom[]>([]);
+  const customRef = useRef<Custom[]>([]);
+  customRef.current = custom;
+  const loadedFor = useRef<string>("");
+  const timers = useRef<Record<string, any>>({});
+  const creating = useRef<Set<string>>(new Set());
 
   // Household-level assumptions (apply to every account's scenarios)
   const [overrides, setOverrides] = useState<{
@@ -261,10 +285,14 @@ export function MeltdownTab({ clientId, client, person }: Props) {
     queryKey: [`${API}/clients/${clientId}/retirement`],
     queryFn: () => api.get<any>(`${API}/clients/${clientId}/retirement`).catch(() => null),
   });
+  const savedQ = useQuery<SavedRow[]>({
+    queryKey: [`${API}/clients/${clientId}/meltdown-scenarios`],
+    queryFn: () => api.get<SavedRow[]>(`${API}/clients/${clientId}/meltdown-scenarios`).catch(() => [] as SavedRow[]),
+  });
   const nw = nwQ.data ?? [];
   const pensions = pensionsQ.data ?? [];
   const retirement = retirementQ.data;
-  const isLoading = nwQ.isLoading || pensionsQ.isLoading || retirementQ.isLoading;
+  const isLoading = nwQ.isLoading || pensionsQ.isLoading || retirementQ.isLoading || savedQ.isLoading;
 
   const ownerFilter = (e: NWEntry) => {
     if (person === "combined") return true;
@@ -275,11 +303,11 @@ export function MeltdownTab({ clientId, client, person }: Props) {
     .filter(e => e.type === "asset" && e.category === cat && ownerFilter(e))
     .reduce((s, e) => s + Number(e.value || 0), 0);
 
-  // One entry per registered retirement account — kept separate
   const isUs = (e: { category: string }) => US_PRETAX_CATS.includes(e.category);
   // Balances are used exactly as stored in Net Worth (US accounts are converted to CAD when entered there)
   const baseBal = (e: NWEntry) => Number(e.value || 0);
   const accounts = nw.filter(e => e.type === "asset" && [...CA_ACCT_CATS, ...US_PRETAX_CATS].includes(e.category) && ownerFilter(e) && Number(e.value || 0) > 0);
+  const balOf = (a: NWEntry) => balanceOv[a.id] ?? baseBal(a);
 
   const tfsaStart = sumByCat("TFSA");
   const nonRegStart = sumByCat("Non-Registered") + sumByCat("Brokerage (Taxable)");
@@ -323,53 +351,145 @@ export function MeltdownTab({ clientId, client, person }: Props) {
 
   // Meltdown window: from the start age up to 70 — or, if the client starts at/after 70, a 10-year window (never end before start)
   const defEnd = startAge >= 70 ? Math.min(startAge + 10, planEndEff) : 70;
-  const acct = accounts.find(a => a.id === accountId) ?? accounts[0] ?? null;
-  const acctBalance = acct ? (balanceOv[acct.id] ?? baseBal(acct)) : 0;
-  const acctUs = !!acct && isUs(acct);
+  const anyUs = accounts.some(isUs);
   const dobStr = person === "spouse" ? (client?.spouseDateOfBirth ?? client?.spouseDob) : (client?.dateOfBirth ?? client?.dob);
   const birthYear = dobStr ? new Date(dobStr).getFullYear() : 1960;
   const rmdStartAge = birthYear >= 1960 ? 75 : 73; // SECURE 2.0
 
-  // Built-in scenarios scale to THIS account's balance; custom scenarios are saved per account.
-  const scenarios: Scenario[] = acct ? [
-    { id: "none", name: "None", desc: "Baseline — RRIF minimums only", draw: 0, start: startAge, end: startAge },
-    { id: "light", name: "Light", desc: "Stay under OAS clawback (~$90k income)", draw: Math.round(acctBalance * 0.035), start: startAge, end: defEnd },
-    { id: "moderate", name: "Moderate", desc: "Fill 30% bracket — recommended", draw: Math.round(acctBalance * 0.05), start: startAge, end: defEnd },
-    { id: "aggressive", name: "Aggressive", desc: "Fill 40% bracket — leveraged option", draw: Math.round(acctBalance * 0.07), start: startAge, end: defEnd },
-    ...(customByAcct[acct.id] ?? []),
-  ] : [];
-  const activeId = acct ? (activeByAcct[acct.id] ?? "moderate") : "moderate";
-  const active = scenarios.find(s => s.id === activeId) ?? scenarios[2] ?? scenarios[0];
+  // ── Persistence: scenarios live in the database, per client ──────────────────
+  const blankAllocs = (): Record<number, Alloc> => {
+    const out: Record<number, Alloc> = {};
+    accounts.forEach(a => { out[a.id] = { on: true, draw: Math.round(balOf(a) * 0.04), start: startAge, end: defEnd }; });
+    return out;
+  };
+  const payloadOf = (c: Custom) => ({
+    person, name: c.name, description: c.desc,
+    allocations: accounts.filter(a => c.allocs[a.id]?.on).map(a => ({
+      accountId: a.id, accountName: a.name, category: a.category, owner: a.owner ?? "primary",
+      draw: c.allocs[a.id].draw, startAge: c.allocs[a.id].start, endAge: c.allocs[a.id].end,
+    })),
+  });
+  const setStatus = (id: string, status: Custom["status"], dbId?: number) =>
+    setCustom(list => list.map(c => c.id === id ? { ...c, status, ...(dbId ? { dbId } : {}) } : c));
+  const flush = async (id: string) => {
+    const c = customRef.current.find(x => x.id === id);
+    if (!c) return;
+    if (!c.dbId && creating.current.has(id)) { timers.current[id] = setTimeout(() => flush(id), 500); return; }
+    try {
+      if (c.dbId) {
+        await api.put(`${API}/meltdown-scenarios/${c.dbId}`, payloadOf(c));
+        setStatus(id, "saved");
+      } else {
+        creating.current.add(id);
+        const row = await api.post<SavedRow>(`${API}/clients/${clientId}/meltdown-scenarios`, payloadOf(c));
+        creating.current.delete(id);
+        setStatus(id, "saved", row.id);
+      }
+      qc.invalidateQueries({ queryKey: [`${API}/clients/${clientId}/meltdown-scenarios`] });
+    } catch (e: any) {
+      creating.current.delete(id);
+      setStatus(id, "error");
+      toast({ title: "Couldn't save meltdown scenario", description: e?.message ?? "Try again", variant: "destructive" });
+    }
+  };
+  const schedule = (id: string, delay = 700) => {
+    clearTimeout(timers.current[id]);
+    setStatus(id, "saving");
+    timers.current[id] = setTimeout(() => flush(id), delay);
+  };
+
+  // Load saved scenarios once the accounts are known
+  useEffect(() => {
+    const key = `${clientId}:${person}`;
+    if (loadedFor.current === key || !savedQ.data || accounts.length === 0) return;
+    loadedFor.current = key;
+    const mine = savedQ.data.filter(s => s.person === person);
+    setCustom(mine.map(s => {
+      const allocs: Record<number, Alloc> = {};
+      accounts.forEach(a => {
+        const hit = (s.allocations ?? []).find((x: any) => Number(x.accountId) === a.id);
+        allocs[a.id] = hit
+          ? { on: true, draw: Number(hit.draw) || 0, start: Number(hit.startAge) || startAge, end: Number(hit.endAge) || defEnd }
+          : { on: false, draw: Math.round(baseBal(a) * 0.04), start: startAge, end: defEnd };
+      });
+      return { id: `db-${s.id}`, dbId: s.id, name: s.name, desc: s.description ?? "Saved scenario", allocs, status: "saved" as const };
+    }));
+  }, [savedQ.data, accounts.length, clientId, person]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { Object.values(timers.current).forEach(t => clearTimeout(t)); }, []);
+
+  const addScenario = (seed?: { name: string; draws?: Record<number, { draw: number; start: number; end: number }> }) => {
+    const id = `new-${Date.now()}`;
+    const allocs = blankAllocs();
+    if (seed?.draws) accounts.forEach(a => { const d = seed.draws![a.id]; if (d) allocs[a.id] = { on: true, ...d }; else allocs[a.id].on = false; });
+    const c: Custom = { id, name: seed?.name ?? `Scenario ${custom.length + 1}`, desc: "Saved scenario", allocs, status: "saving" };
+    setCustom(list => [...list, c]);
+    customRef.current = [...customRef.current, c];
+    setActiveId(id);
+    schedule(id, 50);
+  };
+  const editScenario = (id: string, patch: Partial<Pick<Custom, "name" | "desc">>) => {
+    setCustom(list => list.map(c => c.id === id ? { ...c, ...patch } : c));
+    schedule(id);
+  };
+  const editAlloc = (id: string, acctId: number, patch: Partial<Alloc>) => {
+    setCustom(list => list.map(c => c.id === id ? { ...c, allocs: { ...c.allocs, [acctId]: { ...c.allocs[acctId], ...patch } } } : c));
+    schedule(id);
+  };
+  const setAllOn = (id: string, on: boolean) => {
+    setCustom(list => list.map(c => c.id === id ? { ...c, allocs: Object.fromEntries(Object.entries(c.allocs).map(([k, v]) => [k, { ...v, on }])) as Record<number, Alloc> } : c));
+    schedule(id);
+  };
+  const removeScenario = async (id: string) => {
+    const c = custom.find(x => x.id === id);
+    clearTimeout(timers.current[id]);
+    setCustom(list => list.filter(x => x.id !== id));
+    if (activeId === id) setActiveId("moderate");
+    if (c?.dbId) {
+      try { await api.delete(`${API}/meltdown-scenarios/${c.dbId}`); qc.invalidateQueries({ queryKey: [`${API}/clients/${clientId}/meltdown-scenarios`] }); }
+      catch (e: any) { toast({ title: "Couldn't delete scenario", description: e?.message ?? "Try again", variant: "destructive" }); }
+    }
+  };
+
+  // Built-in presets scale to each account's balance and apply to every account; saved scenarios use their own per-account plan.
+  const presetPlan = (pct: number) => Object.fromEntries(accounts.map(a => [a.id, { draw: Math.round(balOf(a) * pct), start: startAge, end: defEnd }]));
+  const scenarios: Scenario[] = [
+    { id: "none", name: "None", desc: "Baseline — minimum withdrawals only", custom: false, plan: {} },
+    { id: "light", name: "Light", desc: "Stay under OAS clawback (~$90k income)", custom: false, plan: presetPlan(0.035) },
+    { id: "moderate", name: "Moderate", desc: "Fill 30% bracket — recommended", custom: false, plan: presetPlan(0.05) },
+    { id: "aggressive", name: "Aggressive", desc: "Fill 40% bracket — leveraged option", custom: false, plan: presetPlan(0.07) },
+    ...custom.map(c => ({
+      id: c.id, name: c.name, desc: c.desc, custom: true, status: c.status,
+      plan: Object.fromEntries(accounts.filter(a => c.allocs[a.id]?.on).map(a => [a.id, { draw: c.allocs[a.id].draw, start: c.allocs[a.id].start, end: c.allocs[a.id].end }])),
+    })),
+  ];
+  const active = scenarios.find(s => s.id === activeId) ?? scenarios[2];
+  const activeCustom = custom.find(c => c.id === active?.id) ?? null;
 
   const runFor = (s: Scenario) => simulate({
-    startAge, endAge: planEndEff, rrspStart: acctBalance, tfsaStart: tfsaEff, nonRegStart: nonRegEff,
+    startAge, endAge: planEndEff, tfsaStart: tfsaEff, nonRegStart: nonRegEff,
+    accts: accounts.map(a => {
+      const p = s.plan[a.id];
+      return { id: a.id, kind: kindOf(a.category), balance: balOf(a), draw: p?.draw ?? 0, start: p?.start ?? 0, end: p ? p.end : -1 };
+    }),
     pensionIncome: pensionEff, cppAge: cppAgeEff, oasAge: oasAgeEff,
-    meltdownDraw: s.draw, meltdownStart: s.start, meltdownEnd: s.end,
-    growth: growthEff, tfsaRoom: 7000, usAccount: acctUs, rmdStartAge,
+    growth: growthEff, tfsaRoom: 7000, rmdStartAge,
   });
   const results = useMemo(
     () => scenarios.map(s => ({ s, r: runFor(s) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(scenarios), acctBalance, acctUs, rmdStartAge, startAge, planEndEff, tfsaEff, nonRegEff, pensionEff, cppAgeEff, oasAgeEff, growthEff],
+    [JSON.stringify(scenarios), JSON.stringify(accounts.map(a => [a.id, balOf(a)])), rmdStartAge, startAge, planEndEff, tfsaEff, nonRegEff, pensionEff, cppAgeEff, oasAgeEff, growthEff],
   );
   const baseline = results[0]?.r;
   const meltdown = results.find(x => x.s.id === active?.id)?.r ?? baseline;
 
-  const setActive = (id: string) => acct && setActiveByAcct(m => ({ ...m, [acct.id]: id }));
-  const addScenario = () => {
-    if (!acct) return;
-    const n = (customByAcct[acct.id] ?? []).length + 1;
-    const id = `custom-${Date.now()}`;
-    const sc: Scenario = { id, name: `Scenario ${n}`, desc: "Custom scenario", draw: Math.round(acctBalance * 0.04), start: startAge, end: defEnd, custom: true };
-    setCustomByAcct(m => ({ ...m, [acct.id]: [...(m[acct.id] ?? []), sc] }));
-    setActive(id);
-  };
-  const editScenario = (id: string, patch: Partial<Scenario>) => acct &&
-    setCustomByAcct(m => ({ ...m, [acct.id]: (m[acct.id] ?? []).map(s => s.id === id ? { ...s, ...patch } : s) }));
-  const removeScenario = (id: string) => {
-    if (!acct) return;
-    setCustomByAcct(m => ({ ...m, [acct.id]: (m[acct.id] ?? []).filter(s => s.id !== id) }));
-    if (activeId === id) setActive("moderate");
+  const planSummary = (s: Scenario) => {
+    const ids = Object.keys(s.plan).map(Number).filter(id => (s.plan[id].draw ?? 0) > 0);
+    if (ids.length === 0) return { total: 0, ages: "—", names: [] as string[] };
+    return {
+      total: ids.reduce((t, id) => t + s.plan[id].draw, 0),
+      ages: `${Math.min(...ids.map(id => s.plan[id].start))}–${Math.max(...ids.map(id => s.plan[id].end))}`,
+      names: ids.map(id => accounts.find(a => a.id === id)?.name ?? "").filter(Boolean),
+    };
   };
 
   if (isLoading) {
@@ -386,7 +506,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
     );
   }
 
-  if (!acct || !baseline || !meltdown || !active) {
+  if (accounts.length === 0 || !baseline || !meltdown || !active) {
     return (
       <div className="p-8 max-w-3xl mx-auto">
         <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center">
@@ -395,7 +515,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
           </div>
           <h2 className="text-xl font-semibold text-slate-900 mb-2">RRSP Meltdown Strategy</h2>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
-            Add RRSP, LIRA, RRIF, LIF or US 401(k)/IRA balances under <strong>Net Worth</strong> to run the meltdown simulator. Each account is modelled separately, with as many scenarios as you like.
+            Add RRSP, LIRA, RRIF, LIF or US 401(k)/IRA balances under <strong>Net Worth</strong> to run the meltdown simulator. Build scenarios that draw from any combination of accounts; they are saved to this client.
           </p>
         </div>
       </div>
@@ -405,11 +525,11 @@ export function MeltdownTab({ clientId, client, person }: Props) {
   const lifetimeTaxSaved = baseline.totals.lifetimeTax - meltdown.totals.lifetimeTax;
   const estateUplift = meltdown.totals.estateAfterTax - baseline.totals.estateAfterTax;
   const oasClawbackAvoided = baseline.totals.oasClawback - meltdown.totals.oasClawback;
+  const activeSum = planSummary(active);
 
   const yearlyChart = baseline.rows.map((b, i) => ({
     age: b.age, baseTotal: b.taxableIncome, meltTotal: meltdown.rows[i]?.taxableIncome ?? 0,
   }));
-  // Every scenario for this account overlaid
   const compareChart = baseline.rows.map((b, i) => {
     const row: any = { age: b.age };
     results.forEach(x => { row[x.s.id] = x.r.rows[i]?.taxableIncome ?? 0; });
@@ -422,47 +542,46 @@ export function MeltdownTab({ clientId, client, person }: Props) {
   });
   const tableRows = meltdown.rows.filter((_, i) => i % 5 === 0 || i === meltdown.rows.length - 1).slice(0, 8);
   const numCls = "w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-blue-400/40 focus:border-blue-400";
+  const statusText = (st?: Custom["status"]) => st === "saving" ? "Saving…" : st === "error" ? "Not saved" : st === "saved" ? "Saved" : "";
 
   return (
     <div className="bg-slate-100 min-h-full">
       <main className="max-w-[1320px] mx-auto px-2 py-2 space-y-6">
 
-        {/* ── Account picker: each registered account stands alone ─────────── */}
+        {/* ── Registered accounts ─────────────────────────────────────────── */}
         <Section
-          title="Accounts"
-          eyebrow="Each account is modelled on its own"
-          summary={`${accounts.length} account${accounts.length === 1 ? "" : "s"} · ${acct.name} selected`}
+          title="Registered accounts"
+          eyebrow="Every scenario can draw from any of these"
+          summary={`${accounts.length} account${accounts.length === 1 ? "" : "s"} · ${fmt$(accounts.reduce((s, a) => s + balOf(a), 0))}`}
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="meltdown-accounts">
             {accounts.map(a => {
-              const sel = a.id === acct.id;
-              const bal = balanceOv[a.id] ?? baseBal(a);
-              const sc = customByAcct[a.id]?.length ?? 0;
+              const inActive = !!active.plan[a.id] && active.plan[a.id].draw > 0;
               return (
-                <button key={a.id} onClick={() => setAccountId(a.id)} data-testid={`meltdown-account-${a.id}`}
-                  className={`text-left rounded-xl border-2 p-4 transition-all ${sel ? "border-blue-400 bg-blue-50/40" : "border-slate-200 bg-white hover:border-slate-300"}`}>
+                <div key={a.id} data-testid={`meltdown-account-${a.id}`}
+                  className={`rounded-xl border-2 p-4 ${inActive ? "border-blue-400 bg-blue-50/40" : "border-slate-200 bg-white"}`}>
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-sm font-semibold text-slate-900 flex items-center gap-2"><Landmark className="w-4 h-4 text-slate-400" />{a.name}</span>
-                    {sel && <Check className="w-4 h-4 text-blue-600" />}
+                    {inActive && <span className="text-[10px] font-semibold text-blue-700 flex items-center gap-1"><Check className="w-3.5 h-3.5" />in {active.name}</span>}
                   </div>
-                  <div className="text-[11px] text-slate-500">{a.category}{isUs(a) ? " · US" : ""} · {(a.owner ?? "primary")}{sc ? ` · ${sc} custom scenario${sc === 1 ? "" : "s"}` : ""}</div>
-                  <div className="text-xl font-semibold mt-1.5 text-slate-900" style={{ fontFamily: "JetBrains Mono, monospace" }}>{fmt$(bal)}</div>
-                </button>
+                  <div className="text-[11px] text-slate-500">{a.category}{isUs(a) ? " · US" : ""} · {(a.owner ?? "primary")}</div>
+                  <div className="text-xl font-semibold mt-1.5 text-slate-900" style={{ fontFamily: "JetBrains Mono, monospace" }}>{fmt$(balOf(a))}</div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <label className="text-[10px] font-semibold tracking-wider uppercase text-slate-500">Balance used</label>
+                    <input type="number" className={numCls + " max-w-[130px]"} data-testid={`meltdown-balance-${a.id}`}
+                      value={Math.round(balOf(a))}
+                      onChange={e => setBalanceOv(m => ({ ...m, [a.id]: e.target.value === "" ? undefined : Number(e.target.value) }))} />
+                    {balanceOv[a.id] !== undefined && <span className="text-[11px] text-blue-600">overridden</span>}
+                  </div>
+                </div>
               );
             })}
           </div>
-          <div className="mt-4 flex items-center gap-3">
-            <label className="text-[10px] font-semibold tracking-wider uppercase text-slate-500">Balance used for {acct.name}</label>
-            <input type="number" className={numCls + " max-w-[180px]"} data-testid="meltdown-balance"
-              value={Math.round(balanceOv[acct.id] ?? baseBal(acct))}
-              onChange={e => setBalanceOv(m => ({ ...m, [acct.id]: e.target.value === "" ? undefined : Number(e.target.value) }))} />
-            {balanceOv[acct.id] !== undefined && <span className="text-[11px] text-blue-600">overridden</span>}
-          </div>
-          {acctUs && (
+          {anyUs && (
             <div className="mt-3 flex gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900" data-testid="meltdown-us-note">
               <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
               <span>
-                US plan held by a Canadian resident: withdrawals are fully taxable in Canada at the marginal rates shown, with {Math.round(US_WITHHOLDING * 100)}% US treaty withholding
+                US plans held by a Canadian resident: withdrawals are fully taxable in Canada at the marginal rates shown, with {Math.round(US_WITHHOLDING * 100)}% US treaty withholding
                 claimed back as a foreign tax credit (W-8BEN required). US RMDs start at age {rmdStartAge}; no RRIF conversion applies. Amounts are used exactly as entered in Net Worth, where US accounts are converted to CAD.
               </span>
             </div>
@@ -472,7 +591,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
         <div className="grid grid-cols-3 gap-4">
           <KpiTile label="Lifetime Tax Saved"
             value={fmt$(lifetimeTaxSaved)}
-            sub={`${acct.name} · ${active.name} vs none · age ${startAge}→${planEndEff}`}
+            sub={`${active.name} vs none · age ${startAge}→${planEndEff}`}
             tone={lifetimeTaxSaved >= 0 ? "good" : "warn"} icon={TrendingDown} />
           <KpiTile label="Estate Value Uplift"
             value={(estateUplift >= 0 ? "+" : "") + fmt$(estateUplift)}
@@ -484,13 +603,13 @@ export function MeltdownTab({ clientId, client, person }: Props) {
             tone="good" icon={ShieldCheck} />
         </div>
 
-        {/* ── Scenarios for the selected account ───────────────────────────── */}
+        {/* ── Scenarios ────────────────────────────────────────────────────── */}
         <Section
-          title={`Scenarios — ${acct.name}`}
+          title="Scenarios"
           eyebrow="Step 1 — Choose or build scenarios"
-          summary={`${active.name} · ${fmt$(active.draw)}/yr from age ${active.start} to ${active.end}`}
+          summary={`${active.name} · ${fmt$(activeSum.total)}/yr${activeSum.total > 0 ? ` from ${activeSum.names.length} account${activeSum.names.length === 1 ? "" : "s"}` : ""}`}
           right={
-            <button onClick={addScenario} data-testid="meltdown-add-scenario"
+            <button onClick={() => addScenario()} data-testid="meltdown-add-scenario"
               className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1">
               <Plus className="w-3.5 h-3.5" /> Add scenario
             </button>
@@ -501,9 +620,9 @@ export function MeltdownTab({ clientId, client, person }: Props) {
               <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-3 py-2 text-left font-semibold">Scenario</th>
+                  <th className="px-3 py-2 text-left font-semibold">Accounts</th>
                   <th className="px-3 py-2 text-right font-semibold">Draw / yr</th>
-                  <th className="px-3 py-2 text-right font-semibold">From age</th>
-                  <th className="px-3 py-2 text-right font-semibold">To age</th>
+                  <th className="px-3 py-2 text-right font-semibold">Ages</th>
                   <th className="px-3 py-2 text-right font-semibold">Lifetime tax</th>
                   <th className="px-3 py-2 text-right font-semibold">Tax saved</th>
                   <th className="px-3 py-2 text-right font-semibold">Estate (after tax)</th>
@@ -515,41 +634,39 @@ export function MeltdownTab({ clientId, client, person }: Props) {
                 {results.map(({ s, r }, i) => {
                   const sel = s.id === active.id;
                   const saved = baseline.totals.lifetimeTax - r.totals.lifetimeTax;
+                  const sum = planSummary(s);
                   return (
                     <tr key={s.id} data-testid={`meltdown-scenario-${s.id}`}
                       className={`border-t border-slate-100 cursor-pointer ${sel ? "bg-blue-50/50" : "hover:bg-slate-50"}`}
-                      onClick={() => setActive(s.id)}>
+                      onClick={() => setActiveId(s.id)}>
                       <td className="px-3 py-2" style={{ fontFamily: "inherit" }}>
                         <div className="flex items-center gap-2">
                           <span className="w-2.5 h-2.5 rounded-sm flex-shrink-0" style={{ background: LINE_COLORS[i % LINE_COLORS.length] }} />
                           {s.custom ? (
                             <input value={s.name} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { name: e.target.value })}
-                              className="bg-transparent border-b border-dashed border-slate-300 text-sm font-semibold text-slate-900 w-32 focus:outline-none" />
+                              className="bg-transparent border-b border-dashed border-slate-300 text-sm font-semibold text-slate-900 w-36 focus:outline-none" />
                           ) : <span className="font-semibold text-slate-900">{s.name}</span>}
                           {sel && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                          {s.custom && <span className={`text-[10px] font-sans ${s.status === "error" ? "text-red-600" : "text-slate-400"}`}>{statusText(s.status)}</span>}
                         </div>
                         <div className="text-[10px] text-slate-400 font-sans ml-4">{s.desc}</div>
-                        {s.id !== "none" && s.end < s.start && <div className="text-[10px] text-red-600 font-sans ml-4">End age is before start age — no draw is modelled</div>}
                       </td>
-                      {s.custom ? (
-                        <>
-                          <td className="px-3 py-1.5 text-right"><input type="number" value={s.draw} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { draw: Number(e.target.value) })} className={numCls + " text-right w-28 ml-auto"} /></td>
-                          <td className="px-3 py-1.5 text-right"><input type="number" value={s.start} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { start: Number(e.target.value) })} className={numCls + " text-right w-16 ml-auto"} /></td>
-                          <td className="px-3 py-1.5 text-right"><input type="number" value={s.end} onClick={e => e.stopPropagation()} onChange={e => editScenario(s.id, { end: Number(e.target.value) })} className={numCls + " text-right w-16 ml-auto"} /></td>
-                        </>
-                      ) : (
-                        <>
-                          <td className="px-3 py-2 text-right">{fmt$(s.draw)}</td>
-                          <td className="px-3 py-2 text-right">{s.id === "none" ? "—" : s.start}</td>
-                          <td className="px-3 py-2 text-right">{s.id === "none" ? "—" : s.end}</td>
-                        </>
-                      )}
+                      <td className="px-3 py-2 text-xs text-slate-600" style={{ fontFamily: "inherit" }}>
+                        {s.id === "none" ? "—" : sum.names.length === 0 ? <span className="text-slate-400">No accounts ticked</span> : (s.custom ? sum.names.join(", ") : "All accounts")}
+                      </td>
+                      <td className="px-3 py-2 text-right">{fmt$(sum.total)}</td>
+                      <td className="px-3 py-2 text-right">{sum.ages}</td>
                       <td className="px-3 py-2 text-right">{fmt$(r.totals.lifetimeTax)}</td>
                       <td className={`px-3 py-2 text-right font-semibold ${saved > 0 ? "text-emerald-600" : saved < 0 ? "text-amber-600" : "text-slate-400"}`}>{i === 0 ? "—" : fmt$(saved)}</td>
                       <td className="px-3 py-2 text-right">{fmt$(r.totals.estateAfterTax)}</td>
                       <td className="px-3 py-2 text-right">{fmt$(r.totals.oasClawback)}</td>
-                      <td className="px-2 py-2 text-right">
-                        {s.custom && <button onClick={e => { e.stopPropagation(); removeScenario(s.id); }} aria-label="Delete scenario" className="p-1 text-slate-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>}
+                      <td className="px-2 py-2 text-right whitespace-nowrap">
+                        {s.custom ? (
+                          <button onClick={e => { e.stopPropagation(); removeScenario(s.id); }} aria-label="Delete scenario" className="p-1 text-slate-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+                        ) : s.id !== "none" ? (
+                          <button onClick={e => { e.stopPropagation(); addScenario({ name: `${s.name} (custom)`, draws: s.plan }); }}
+                            className="text-[10px] font-sans font-semibold text-blue-600 hover:text-blue-800" title="Copy this preset into a saved scenario you can edit">Customize</button>
+                        ) : null}
                       </td>
                     </tr>
                   );
@@ -557,11 +674,61 @@ export function MeltdownTab({ clientId, client, person }: Props) {
               </tbody>
             </table>
           </div>
+
+          {/* Per-account plan for the selected scenario */}
+          {activeCustom ? (
+            <div className="mt-4 rounded-xl border border-slate-200 p-4" data-testid="meltdown-scenario-editor">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">Accounts in “{activeCustom.name}”</div>
+                  <div className="text-xs text-slate-500">Tick the accounts this scenario draws from, then set the yearly draw and the ages for each. Saved automatically.</div>
+                </div>
+                <div className="flex gap-3 text-xs font-semibold text-blue-600">
+                  <button onClick={() => setAllOn(activeCustom.id, true)}>Select all</button>
+                  <button onClick={() => setAllOn(activeCustom.id, false)}>Clear</button>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {accounts.map(a => {
+                  const al = activeCustom.allocs[a.id];
+                  if (!al) return null;
+                  return (
+                    <div key={a.id} className={`grid grid-cols-[auto,1fr,120px,70px,70px] items-center gap-3 rounded-lg px-3 py-2 ${al.on ? "bg-blue-50/40" : "bg-slate-50"}`}>
+                      <input type="checkbox" checked={al.on} onChange={e => editAlloc(activeCustom.id, a.id, { on: e.target.checked })}
+                        className="w-4 h-4 accent-blue-600" data-testid={`meltdown-alloc-on-${a.id}`} />
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 truncate">{a.name}</div>
+                        <div className="text-[11px] text-slate-500">{a.category}{isUs(a) ? " · US" : ""} · {fmt$(balOf(a))}</div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] uppercase tracking-wider text-slate-400">Draw / yr</div>
+                        <input type="number" disabled={!al.on} value={al.draw} onChange={e => editAlloc(activeCustom.id, a.id, { draw: Number(e.target.value) })} className={numCls + " text-right disabled:opacity-40"} />
+                      </div>
+                      <div>
+                        <div className="text-[9px] uppercase tracking-wider text-slate-400">From age</div>
+                        <input type="number" disabled={!al.on} value={al.start} onChange={e => editAlloc(activeCustom.id, a.id, { start: Number(e.target.value) })} className={numCls + " text-right disabled:opacity-40"} />
+                      </div>
+                      <div>
+                        <div className="text-[9px] uppercase tracking-wider text-slate-400">To age</div>
+                        <input type="number" disabled={!al.on} value={al.end} onChange={e => editAlloc(activeCustom.id, a.id, { end: Number(e.target.value) })} className={numCls + " text-right disabled:opacity-40"} />
+                      </div>
+                      {al.on && al.end < al.start && <div className="col-span-5 text-[10px] text-red-600 ml-7">End age is before start age — no draw is modelled</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="mt-4 text-xs text-slate-500">
+              Presets draw from every account. Choose <strong>Customize</strong> on a preset, or <strong>Add scenario</strong>, to pick specific accounts and amounts — those scenarios are saved to this client.
+            </div>
+          )}
+
           <div className="flex items-center gap-3 px-4 py-3 mt-4 rounded-lg bg-slate-50 text-sm">
             <Sparkles className="w-4 h-4 text-slate-400 flex-shrink-0" />
             <span className="text-slate-700">
-              Showing <strong className="text-slate-900">{acct.name}</strong> on its own with <strong className="text-slate-900">{active.name}</strong> — {fmt$(active.draw)}/yr from age {active.start} to {active.end}.
-              Pension, CPP/OAS, TFSA and non-registered amounts are shared household context; other registered accounts are not added in.
+              Showing <strong className="text-slate-900">{active.name}</strong> — {fmt$(activeSum.total)}/yr in total{activeSum.names.length ? ` from ${activeSum.names.join(", ")}` : ""}.
+              Accounts you don't draw from still pay their required minimums. Pension, CPP/OAS, TFSA and non-registered amounts are shared household context.
             </span>
           </div>
         </Section>
@@ -600,7 +767,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
           </div>
         </Section>
 
-        <Section title={`All scenarios — taxable income by year (${acct.name})`} eyebrow="Compare scenarios" summary={`${results.length} scenarios overlaid`}>
+        <Section title="All scenarios — taxable income by year" eyebrow="Compare scenarios" summary={`${results.length} scenarios overlaid`}>
           <ResponsiveContainer width="100%" height={280}>
             <LineChart data={compareChart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="2 4" stroke="#e2e8f0" vertical={false} />
@@ -617,7 +784,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
         </Section>
 
         <div className="grid grid-cols-2 gap-4">
-          <Section title="Taxable Income by Year" eyebrow={`${acct.name}: ${active.name} vs baseline`} summary={`Bar chart, ages ${startAge}–${planEndEff}`}
+          <Section title="Taxable Income by Year" eyebrow={`${active.name} vs baseline`} summary={`Bar chart, ages ${startAge}–${planEndEff}`}
             right={
               <div className="flex items-center gap-3 text-[11px] text-slate-500">
                 <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-slate-300" /> Baseline</div>
@@ -636,7 +803,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
             </ResponsiveContainer>
           </Section>
 
-          <Section title={`${acct.name} balance`} eyebrow="Glide path — every scenario" summary={`Line chart, ages ${startAge}–${planEndEff}`}>
+          <Section title="Registered balance (all accounts)" eyebrow="Glide path — every scenario" summary={`Line chart, ages ${startAge}–${planEndEff}`}>
             <ResponsiveContainer width="100%" height={260}>
               <LineChart data={balanceChart} margin={{ top: 10, right: 5, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="2 4" stroke="#e2e8f0" vertical={false} />
@@ -653,14 +820,14 @@ export function MeltdownTab({ clientId, client, person }: Props) {
           </Section>
         </div>
 
-        <Section title="Year-by-Year Schedule" eyebrow={`${acct.name} · ${active.name}`} defaultOpen={false}
+        <Section title="Year-by-Year Schedule" eyebrow={active.name} defaultOpen={false}
           summary={`${meltdown.rows.length} rows · withdrawal, redirects, taxable income, marginal rate`}>
           <div className="overflow-hidden rounded-lg border border-slate-200">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-4 py-2.5 text-left font-semibold">Age</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">Draw from {acct.name}</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Registered draw</th>
                   <th className="px-4 py-2.5 text-right font-semibold">→ TFSA</th>
                   <th className="px-4 py-2.5 text-right font-semibold">→ Non-Reg</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Taxable Income</th>
@@ -670,9 +837,16 @@ export function MeltdownTab({ clientId, client, person }: Props) {
               </thead>
               <tbody style={{ fontFamily: "JetBrains Mono, monospace" }}>
                 {tableRows.map((r) => (
-                  <tr key={r.age} className="border-t border-slate-100 text-slate-700">
+                  <tr key={r.age} className="border-t border-slate-100 text-slate-700 align-top">
                     <td className="px-4 py-2 font-semibold text-slate-900">{r.age}</td>
-                    <td className="px-4 py-2 text-right">{fmt$(r.rrspDraw)}</td>
+                    <td className="px-4 py-2 text-right">
+                      {fmt$(r.rrspDraw)}
+                      {accounts.length > 1 && (
+                        <div className="text-[10px] text-slate-400 font-sans leading-tight mt-0.5">
+                          {accounts.filter(a => (r.draws[a.id] ?? 0) > 0).map(a => `${a.name} ${fmt$(r.draws[a.id])}`).join(" · ")}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-2 text-right text-emerald-600">{fmt$(r.toTfsa)}</td>
                     <td className="px-4 py-2 text-right text-slate-500">{fmt$(r.toNonReg)}</td>
                     <td className="px-4 py-2 text-right">{fmt$(r.taxableIncome)}</td>
@@ -688,7 +862,7 @@ export function MeltdownTab({ clientId, client, person }: Props) {
         <Section title="Risks & Caveats" eyebrow="Read Before Adopting" defaultOpen={false} summary="4 caveats — review before committing">
           <ul className="space-y-2 text-sm text-slate-700">
             {[
-              "Each account is simulated by itself. Drawing from several accounts in the same years stacks the income, so check the combined taxable income before committing to more than one scenario.",
+              "Draws from every account you tick are added together in the same year, so income stacks into higher brackets and can trigger OAS clawback — check the combined taxable income chart.",
               "Assumes Ontario tax brackets stay roughly indexed to current law. A future top-bracket cut would shrink the meltdown advantage.",
               "Loses tax-deferred compounding on accelerated draws — recovered only if redirected to TFSA or efficient non-registered.",
               "If client dies before age 75, baseline scenario may slightly outperform due to spousal rollover preserving deferral.",
@@ -702,20 +876,12 @@ export function MeltdownTab({ clientId, client, person }: Props) {
         </Section>
 
         <div className="rounded-2xl p-6 text-white relative overflow-hidden" style={{ background: grad }}>
-          <div className="relative flex items-center justify-between gap-6">
-            <div>
-              <div className="text-[10px] font-semibold tracking-[0.14em] uppercase text-white/80 mb-1">Ready to Commit</div>
-              <h3 className="text-xl font-semibold tracking-tight">Adopt {active.name} for {acct.name}</h3>
-              <p className="text-sm text-white/90 mt-1.5 max-w-2xl">
-                Records the chosen scenario for this account. Choose a scenario for each account separately.
-              </p>
-            </div>
-            <button
-              onClick={() => toast({ title: `Adopted: ${active.name} — ${acct.name}`, description: `Tax saved: ${fmt$(lifetimeTaxSaved)} · Estate uplift: ${fmt$(estateUplift)}` })}
-              className="px-5 py-2.5 rounded-lg text-sm font-semibold bg-white text-blue-700 hover:bg-blue-50 transition-colors flex items-center gap-2 shadow-lg flex-shrink-0"
-            >
-              <Check className="w-4 h-4" /> Adopt Strategy
-            </button>
+          <div className="relative">
+            <div className="text-[10px] font-semibold tracking-[0.14em] uppercase text-white/80 mb-1">Use in retirement projections</div>
+            <h3 className="text-xl font-semibold tracking-tight">{custom.length} saved scenario{custom.length === 1 ? "" : "s"}</h3>
+            <p className="text-sm text-white/90 mt-1.5 max-w-2xl">
+              Scenarios you build here are saved to this client. In Retirement Planning, open a projection and tick the meltdown scenarios it should use — the projection's year-by-year results then include those draws.
+            </p>
           </div>
         </div>
 

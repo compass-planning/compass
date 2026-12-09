@@ -154,6 +154,17 @@ ALTER TABLE income_sources ADD COLUMN IF NOT EXISTS source_account_name text;
 ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS account_ids jsonb;
 ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS rrif_balance numeric(14,2) DEFAULT 0;
 ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS us_pretax_balance numeric(14,2) DEFAULT 0;
+ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS meltdown_scenario_ids jsonb;
+CREATE TABLE IF NOT EXISTS meltdown_scenarios (
+  id serial PRIMARY KEY,
+  client_id integer NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  person text NOT NULL DEFAULT 'primary',
+  name text NOT NULL,
+  description text,
+  allocations jsonb NOT NULL DEFAULT '[]'::jsonb,
+  created_at timestamp DEFAULT now(),
+  updated_at timestamp DEFAULT now()
+);
 ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS nw_entry_id integer;
 ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS institution text;
 ALTER TABLE debt_entries ADD COLUMN IF NOT EXISTS credit_limit numeric(14,2);

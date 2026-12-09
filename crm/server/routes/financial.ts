@@ -1744,6 +1744,92 @@ r.delete("/scenario-comparisons/:id", async (req: any, res: Response) => {
 // ─────────────────────────────────────────────────
 // CANADIAN RETIREMENT ENGINE — year-by-year projection
 // ─────────────────────────────────────────────────
+// ── RRSP meltdown scenarios (saved per client; each holds a draw plan per registered account) ──
+const MELT_POOL = (cat: string): "rrsp" | "rrif" | "us" =>
+  ["RRIF", "LIF"].includes(cat) ? "rrif" : ["401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"].includes(cat) ? "us" : "rrsp";
+const cleanAllocations = (raw: any) => (Array.isArray(raw) ? raw : []).map((a: any) => ({
+  accountId: Number(a.accountId), accountName: String(a.accountName ?? ""), category: String(a.category ?? "RRSP"),
+  owner: String(a.owner ?? "primary"), draw: Math.max(0, Number(a.draw) || 0),
+  startAge: Math.round(Number(a.startAge) || 0), endAge: Math.round(Number(a.endAge) || 0),
+})).filter((a: any) => a.accountId > 0);
+
+r.get("/clients/:id/meltdown-scenarios", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const rows = (await db.execute(sql`SELECT id, client_id AS "clientId", person, name, description, allocations, updated_at AS "updatedAt" FROM meltdown_scenarios WHERE client_id = ${cid} ORDER BY id`) as any).rows ?? [];
+    res.json(rows);
+  } catch (err: any) { logger.error("[meltdown]", err.message); res.status(500).json({ message: "Failed to load meltdown scenarios" }); }
+});
+
+r.post("/clients/:id/meltdown-scenarios", async (req: any, res: Response) => {
+  const cid = +req.params.id;
+  if (!await ownsClient(cid, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+  try {
+    const b = req.body ?? {};
+    const person = ["primary", "spouse", "combined"].includes(b.person) ? b.person : "primary";
+    const rows = (await db.execute(sql`INSERT INTO meltdown_scenarios (client_id, person, name, description, allocations)
+      VALUES (${cid}, ${person}, ${String(b.name || "Scenario").slice(0, 120)}, ${b.description ? String(b.description).slice(0, 300) : null}, ${JSON.stringify(cleanAllocations(b.allocations))}::jsonb)
+      RETURNING id, client_id AS "clientId", person, name, description, allocations, updated_at AS "updatedAt"`) as any).rows ?? [];
+    res.status(201).json(rows[0]);
+  } catch (err: any) { logger.error("[meltdown]", err.message); res.status(500).json({ message: "Failed to save meltdown scenario" }); }
+});
+
+r.put("/meltdown-scenarios/:sid", async (req: any, res: Response) => {
+  try {
+    const sid = +req.params.sid;
+    const ex = ((await db.execute(sql`SELECT client_id FROM meltdown_scenarios WHERE id = ${sid}`)) as any).rows?.[0];
+    if (!ex || !await ownsClient(ex.client_id, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+    const b = req.body ?? {};
+    const rows = (await db.execute(sql`UPDATE meltdown_scenarios SET
+        name = COALESCE(${b.name != null ? String(b.name).slice(0, 120) : null}, name),
+        description = ${b.description != null ? String(b.description).slice(0, 300) : null},
+        allocations = COALESCE(${b.allocations != null ? JSON.stringify(cleanAllocations(b.allocations)) : null}::jsonb, allocations),
+        updated_at = now()
+      WHERE id = ${sid}
+      RETURNING id, client_id AS "clientId", person, name, description, allocations, updated_at AS "updatedAt"`) as any).rows ?? [];
+    res.json(rows[0]);
+  } catch (err: any) { logger.error("[meltdown]", err.message); res.status(500).json({ message: "Failed to update meltdown scenario" }); }
+});
+
+r.delete("/meltdown-scenarios/:sid", async (req: any, res: Response) => {
+  try {
+    const sid = +req.params.sid;
+    const ex = ((await db.execute(sql`SELECT client_id FROM meltdown_scenarios WHERE id = ${sid}`)) as any).rows?.[0];
+    if (!ex || !await ownsClient(ex.client_id, ((req as any).session?.staffId || 0))) return res.status(404).json({ message: "Not found" });
+    await db.execute(sql`DELETE FROM meltdown_scenarios WHERE id = ${sid}`);
+    // unlink from any projection that had it ticked
+    await db.execute(sql`UPDATE retirement_projections SET meltdown_scenario_ids = (
+        SELECT COALESCE(jsonb_agg(v), '[]'::jsonb) FROM jsonb_array_elements(COALESCE(meltdown_scenario_ids, '[]'::jsonb)) v WHERE v <> to_jsonb(${sid}::int))
+      WHERE client_id = ${ex.client_id} AND meltdown_scenario_ids IS NOT NULL`);
+    res.json({ ok: true });
+  } catch (err: any) { logger.error("[meltdown]", err.message); res.status(500).json({ message: "Failed to delete meltdown scenario" }); }
+});
+
+// Ticked meltdown scenarios → forced annual draws for the engine (one plan per account: first ticked scenario wins)
+async function meltdownDrawsFor(cid: number, proj: any): Promise<Array<{ pool: "rrsp" | "rrif" | "us"; draw: number; startAge: number; endAge: number }>> {
+  const ids: number[] = Array.isArray(proj?.meltdownScenarioIds) ? proj.meltdownScenarioIds.map(Number).filter(Boolean) : [];
+  if (!ids.length) return [];
+  const rows = ((await db.execute(sql`SELECT id, allocations FROM meltdown_scenarios WHERE client_id = ${cid}`)) as any).rows ?? [];
+  const byId = new Map<number, any>(rows.map((x: any) => [Number(x.id), x]));
+  const acctFilter: number[] | null = Array.isArray(proj?.accountIds?.ids) ? proj.accountIds.ids.map(Number) : null;
+  const who = proj?.person === "spouse" ? "spouse" : "primary";
+  const seen = new Set<number>();
+  const out: Array<{ pool: "rrsp" | "rrif" | "us"; draw: number; startAge: number; endAge: number }> = [];
+  for (const id of ids) {
+    const sc = byId.get(id); if (!sc) continue;
+    for (const a of (sc.allocations ?? [])) {
+      if (seen.has(a.accountId)) continue;
+      const mine = acctFilter ? acctFilter.includes(Number(a.accountId)) : (String(a.owner ?? "primary").toLowerCase() === who || String(a.owner ?? "").toLowerCase() === "joint");
+      if (!mine || !(Number(a.draw) > 0)) continue;
+      seen.add(a.accountId);
+      out.push({ pool: MELT_POOL(a.category), draw: Number(a.draw), startAge: Number(a.startAge), endAge: Number(a.endAge) });
+    }
+  }
+  return out;
+}
+
+
 r.post("/clients/:id/retirement/:projId/project", async (req: any, res: Response) => {
   const cid = +req.params.id;
   const projId = +req.params.projId;
@@ -1759,6 +1845,7 @@ r.post("/clients/:id/retirement/:projId/project", async (req: any, res: Response
     const _dobRaw = (proj as any).person === "spouse" ? (client as any)?.spouseDateOfBirth : (client as any)?.dateOfBirth;
     const _birthYear = _dobRaw ? new Date(_dobRaw).getFullYear() : new Date().getFullYear() - Number((proj as any).currentAge || 40);
     const usRmdStart = _birthYear >= 1960 ? 75 : 73;  // SECURE 2.0
+    const meltdownDraws = await meltdownDrawsFor(cid, proj as any);
     const result = runCanadianProjection({
       currentAge: Number(p.currentAge || 40),
       retirementAge: Number(p.retirementAge || 65),
@@ -1768,6 +1855,7 @@ r.post("/clients/:id/retirement/:projId/project", async (req: any, res: Response
       rrifBalance:             Number((proj as any).rrifBalance || 0),
       usPretaxBalance:         Number((proj as any).usPretaxBalance || 0),
       usRmdStartAge:           usRmdStart,
+      meltdownDraws,
       tfsaBalance: Number(p.tfsaBalance || 0),
       nonRegBalance: Number(p.nonRegBalance || 0),
       nonRegTaxType: (p.nonRegTaxType || "mixed") as any,

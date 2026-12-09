@@ -188,6 +188,7 @@ export const retirementProjections = pgTable("retirement_projections", {
   planId:                  integer("plan_id"),
   person:                  text("person").default("primary"),   // "primary" | "spouse"
   accountIds: jsonb("account_ids"), // { ids: number[], amounts: Record<id, string> } — which Net Worth accounts feed this projection
+  meltdownScenarioIds: jsonb("meltdown_scenario_ids"), // number[] — ticked RRSP-meltdown scenarios used by this projection
   label:                   text("label"),
   currentAge:              integer("current_age"),
   retirementAge:           integer("retirement_age"),
