@@ -30,7 +30,7 @@ function getRoleLabels(isFr: boolean): Record<string, string> {
 
 const roleDescriptions: Record<string, string> = {
   general_manager: "Oversees all users. Can assign roles, manage team structure, and see all data across the organization.",
-  office_admin: "Manages team members. Can see, edit, and add team members. Can view clients but not portfolios.",
+  office_admin: "Manages team members and the office. Can see, add and edit all clients and enter their financial information.",
   sales_manager: "Views their assigned team's clients and data. Has read access to their team's portfolios and meetings.",
   advisor_admin: "Manages assigned advisors. Can view and manage data for advisors assigned to them.",
   advisor: "Individual advisor. Can only see and manage their own clients and data.",

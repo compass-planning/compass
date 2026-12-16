@@ -405,21 +405,42 @@ app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 // Global limiter — generous ceiling, stops runaway clients
 const globalLimiter = rateLimit({
   windowMs:          15 * 60 * 1000,  // 15 minutes
-  max:               500,
+  max:               1500,
   standardHeaders:   true,
   legacyHeaders:     false,
   message:           { message: "Too many requests, please try again later." },
+  // Offices share one public IP: count signed-in traffic per session token, everything else per IP.
+  keyGenerator: (req: any) => {
+    const h = req.headers?.authorization;
+    if (typeof h === "string" && h.startsWith("Bearer ")) {
+      const sig = h.slice(7).split(".")[2];
+      if (sig) return `t:${sig.slice(0, 32)}`;
+    }
+    return req.ip ?? "unknown";
+  },
 });
 
 // Auth limiter — tight, stops brute force on login/register/forgot
 const authLimiter = rateLimit({
   windowMs:          15 * 60 * 1000,  // 15 minutes
-  max:               50,              // 50 attempts per IP per 15 min
+  max:               20,              // 20 failed attempts per account+IP per 15 min (per-account lockout is separate)
   skip: (req) => req.path === "/me" || req.path === "/me/profile",  // don't rate-limit profile reads
   standardHeaders:   true,
   legacyHeaders:     false,
   message:           { message: "Too many authentication attempts. Please wait 15 minutes." },
   skipSuccessfulRequests: true,       // only count failures
+  // Key on IP + email so one person's failures never block colleagues on the same office network
+  keyGenerator: (req: any) => `${req.ip ?? "unknown"}|${String(req.body?.email ?? "").trim().toLowerCase()}`,
+});
+// Whole-IP backstop for credential stuffing across many accounts (high enough for a busy office)
+const authIpLimiter = rateLimit({
+  windowMs:          15 * 60 * 1000,
+  max:               300,
+  skip: (req) => req.path === "/me" || req.path === "/me/profile",
+  standardHeaders:   true,
+  legacyHeaders:     false,
+  message:           { message: "Too many authentication attempts from this network. Please wait 15 minutes." },
+  skipSuccessfulRequests: true,
 });
 
 // AI limiter — Whisper + Claude calls are expensive
@@ -433,9 +454,9 @@ const aiLimiter = rateLimit({
 
 app.use(globalLimiter);
 // Only rate-limit actual auth actions, not profile reads
-app.use("/api/auth/login", authLimiter);
-app.use("/api/auth/register", authLimiter);
-app.use("/api/auth/forgot", authLimiter);
+app.use("/api/auth/login", authLimiter, authIpLimiter);
+app.use("/api/auth/register", authLimiter, authIpLimiter);
+app.use("/api/auth/forgot", authLimiter, authIpLimiter);
 app.use("/api/ai",   aiLimiter);
 
 // ── Jurisdiction context middleware ────────────────────────────────────────────

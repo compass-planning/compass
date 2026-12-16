@@ -220,6 +220,13 @@ CREATE TABLE IF NOT EXISTS document_files (
 );
 CREATE INDEX IF NOT EXISTS document_files_client_idx ON document_files (client_id);
 CREATE TABLE IF NOT EXISTS plan_prices (app text NOT NULL, plan text NOT NULL, monthly_price numeric(10,2) NOT NULL DEFAULT 0, PRIMARY KEY (app, plan));
+CREATE TABLE IF NOT EXISTS staff_password_resets (
+  staff_id integer PRIMARY KEY NOT NULL,
+  code_hash text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS login_devices (
   id serial PRIMARY KEY NOT NULL,
   staff_id integer NOT NULL,

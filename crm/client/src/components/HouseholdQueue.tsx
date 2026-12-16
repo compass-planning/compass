@@ -212,7 +212,7 @@ export function HouseholdQueue({ onSelect }: Props) {
   const { data: me } = useCurrentStaff();
   const isGM = me?.role === "general_manager";
   const canDeleteClients = isGM || me?.role === "sales_manager";
-  const showFinancial = !!me && me.role !== "office_admin" && me.role !== "advisor_admin";
+  const showFinancial = !!me && me.role !== "advisor_admin";
   // The same "who can I assign to" list the server enforces (GM/office admin: anyone; sales manager: GM + self + own team; advisor: self).
   const { data: assignable = [] } = useQuery<{ id: number; firstName: string; lastName: string; role: string }[]>({ queryKey: ["/api/crm/staff/assignable-advisors"] });
   const [assignTo, setAssignTo] = useState<string>("");

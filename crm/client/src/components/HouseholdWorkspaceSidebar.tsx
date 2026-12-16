@@ -154,7 +154,7 @@ export function HouseholdWorkspaceSidebar({ client, activeSection, onSectionChan
 
   const { data: me } = useCurrentStaff();
   // Office admins and advisor admins never see financial information (the server enforces it too).
-  const showFinancial = !!me && me.role !== "office_admin" && me.role !== "advisor_admin";
+  const showFinancial = !!me && me.role !== "advisor_admin";
   const { data: overview } = useQuery<Overview>({
     enabled: showFinancial,
     queryKey: ["overview", client.id],

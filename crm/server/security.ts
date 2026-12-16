@@ -20,9 +20,9 @@ const IP_ALERT_THRESHOLD = Number(process.env.IP_ALERT_THRESHOLD) || 8;
 
 export type SecurityEventType =
   | "login_failed" | "login_success" | "account_locked" | "login_blocked_locked"
-  | "mfa_failed" | "account_unlocked" | "new_device_login" | "ip_burst_alert" | "alert_sent";
+  | "mfa_failed" | "account_unlocked" | "new_device_login" | "ip_burst_alert" | "alert_sent" | "password_reset_requested" | "password_reset_done" | "password_reset_failed";
 
-const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
 export function clientIp(req: any): string {
   return String(req?.ip || req?.socket?.remoteAddress || "unknown");
@@ -52,7 +52,7 @@ export async function recordEvent(
 
 // ── Email delivery (Resend HTTP API) ─────────────────────────────────────────
 
-async function sendMail(to: string[], subject: string, html: string): Promise<void> {
+export async function sendMail(to: string[], subject: string, html: string): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key || to.length === 0) {
     logger.warn(`[security] email not sent (${key ? "no recipients" : "RESEND_API_KEY not set"}): ${subject}`);
@@ -70,7 +70,7 @@ async function sendMail(to: string[], subject: string, html: string): Promise<vo
   }
 }
 
-const wrap = (title: string, body: string) =>
+export const wrap = (title: string, body: string) =>
   `<div style="font-family:Segoe UI,Arial,sans-serif;max-width:560px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
     <div style="background:#2d1b69;color:#fff;padding:18px 24px;font-weight:700">Compass CRM · Security</div>
     <div style="padding:24px;color:#334155;font-size:14px;line-height:1.6"><h2 style="margin:0 0 12px;color:#1e1035;font-size:18px">${esc(title)}</h2>${body}</div></div>`;

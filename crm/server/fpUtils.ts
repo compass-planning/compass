@@ -62,7 +62,7 @@ export async function ownsClient(clientId: number, staffId: number): Promise<boo
   if (!staffId || !clientId) return false;
   const [member] = await db.select().from(staff).where(eq(staff.id, staffId));
   if (!member) return false;
-  // Financial information: office admins and advisor admins never see it.
+  // Financial information: advisor admins never see it (office admins can enter and edit all of it).
   if (!canViewFinancial(member.role)) return false;
   const [c] = await db.select().from(clients).where(eq(clients.id, clientId));
   // Company isolation + role scope (GM all; sales manager own team; advisor own clients).

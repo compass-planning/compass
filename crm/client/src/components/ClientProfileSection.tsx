@@ -178,7 +178,7 @@ export function ClientProfileSection({ client, onClientUpdate, updated }: {
 }) {
   const { data: meStaff } = useCurrentStaff();
   // Office admins / advisor admins never see dollar figures (server redacts them too).
-  const canSeeFinancial = !!meStaff && meStaff.role !== "office_admin" && meStaff.role !== "advisor_admin";
+  const canSeeFinancial = !!meStaff && meStaff.role !== "advisor_admin";
   const qc = useQueryClient();
   const _updateClient = useUpdateClient();
 

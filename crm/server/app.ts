@@ -75,25 +75,53 @@ app.use(cors((req, callback) => {
   });
 }));
 
-// Rate limiting — applied per IP address.
-// Login: 10 attempts per 15 min — brute-force protection.
+// Rate limiting.
+// Everyone in an office shares one public IP, so a limit keyed on the IP alone lets one person's typos
+// (or a busy day) lock the whole office out. Login limits are per account (IP + email) and count only
+// FAILED attempts; a much higher per-IP ceiling remains as a brute-force backstop. Per-account lockout
+// (5 failures → 15 min) is handled separately in security.ts and affects only that user.
+const loginKey = (req: any) => `${req.ip ?? "unknown"}|${String(req.body?.email ?? "").trim().toLowerCase()}`;
 const loginLimiter = rateLimit({
   windowMs:         15 * 60 * 1000,
   max:              10,
   standardHeaders:  true,
   legacyHeaders:    false,
-  skipSuccessfulRequests: false,
-  message:          { message: "Too many login attempts. Please try again in 15 minutes." },
+  skipSuccessfulRequests: true,       // only failed sign-ins count
+  message:          { message: "Too many login attempts for this account. Please try again in 15 minutes." },
+  keyGenerator:     loginKey,
+});
+const loginIpLimiter = rateLimit({
+  windowMs:         15 * 60 * 1000,
+  max:              150,              // whole-IP backstop (many staff behind one office IP)
+  standardHeaders:  true,
+  legacyHeaders:    false,
+  skipSuccessfulRequests: true,
+  message:          { message: "Too many login attempts from this network. Please try again in 15 minutes." },
   keyGenerator:     (req) => req.ip ?? "unknown",
 });
-app.use("/api/auth/login", loginLimiter);
+// The email lives in the JSON body, so parse it (small limit) before the limiter reads it.
+app.use("/api/auth/login", express.json({ limit: "10kb" }), loginLimiter, loginIpLimiter);
 
-// MFA verification — tight limit to stop TOTP/recovery-code brute force.
+// Password reset by emailed code: few requests per account, and a tight cap on code guesses.
+const resetKey = (req: any) => `${req.ip ?? "unknown"}|${String(req.body?.email ?? "").trim().toLowerCase()}`;
+const forgotLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false,
+  message: { message: "Too many reset requests. Please wait 15 minutes." }, keyGenerator: resetKey,
+});
+const resetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 15, standardHeaders: true, legacyHeaders: false,
+  message: { message: "Too many attempts. Please wait 15 minutes." }, keyGenerator: resetKey,
+});
+app.use("/api/auth/forgot", express.json({ limit: "10kb" }), forgotLimiter);
+app.use("/api/auth/reset",  express.json({ limit: "10kb" }), resetLimiter);
+
+// MFA verification — tight limit to stop TOTP/recovery-code brute force; successful codes don't count.
 const mfaLimiter = rateLimit({
   windowMs:        15 * 60 * 1000,
-  max:             10,
+  max:             30,
   standardHeaders: true,
   legacyHeaders:   false,
+  skipSuccessfulRequests: true,
   message:         { message: "Too many verification attempts. Please wait 15 minutes." },
   keyGenerator:    (req) => req.ip ?? "unknown",
 });
@@ -111,10 +139,10 @@ const computeLimiter = rateLimit({
 app.use("/api/clients/:id/simulate",   computeLimiter);
 app.use("/api/clients/:id/ai-report",  computeLimiter);
 
-// General API: 300 req/min per IP — generous for normal use, blocks scrapers.
+// General API: 1500 req/min per IP — an office of staff shares one IP, so this only stops runaway clients/scrapers.
 const apiLimiter = rateLimit({
   windowMs:  60 * 1000,
-  max:       300,
+  max:       1500,
   standardHeaders: true,
   legacyHeaders:   false,
   skip:      (req) => req.path === "/health",   // health check always exempt

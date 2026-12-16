@@ -3791,7 +3791,7 @@ export default function FinancialPlanning() {
   // Office admins and advisor admins never see financial information (the server enforces it too):
   // they only get the client profile and activity tools.
   const { data: meStaff } = useCurrentStaff();
-  const canSeeFinancial = !!meStaff && meStaff.role !== "office_admin" && meStaff.role !== "advisor_admin";
+  const canSeeFinancial = !!meStaff && meStaff.role !== "advisor_admin";
   const NON_FINANCIAL_KEYS = new Set<TabKey>(["profile", "record_meeting", "log_activity", "past_meetings"]);
   const navStructure = getNavStructure(isFr)
     .map(e => e.type === "group" ? { ...e, items: e.items.filter(it => canSeeFinancial || NON_FINANCIAL_KEYS.has(it.key)) } : e)

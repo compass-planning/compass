@@ -426,7 +426,7 @@ const fr = {
     },
     roleDesc: {
       general_manager: "Supervise tous les utilisateurs. Peut attribuer des rôles, gérer la structure de l'équipe et voir toutes les données de l'organisation.",
-      office_admin:    "Gère les membres de l'équipe. Peut voir, modifier et ajouter des membres. Peut voir les clients mais pas les portefeuilles.",
+      office_admin:    "Gère les membres de l'équipe et le bureau. Peut voir, ajouter et modifier tous les clients et saisir leurs renseignements financiers.",
       sales_manager:   "Consulte les clients et données de son équipe assignée. Accès en lecture aux portefeuilles et réunions de son équipe.",
       advisor_admin:   "Gère les conseillers assignés. Peut voir et gérer les données des conseillers qui lui sont assignés.",
       advisor:         "Conseiller individuel. Peut seulement voir et gérer ses propres clients et données.",

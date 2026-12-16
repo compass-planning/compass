@@ -5,7 +5,7 @@
  *  general_manager  all in company                                      yes     yes        anyone
  *  sales_manager    own + own advisors / advisor admins (own team)      no      yes        GM + self + own team
  *  advisor          own clients                                         no      yes        self
- *  office_admin     all in company                                      no      NO         anyone
+ *  office_admin     all in company                                      no      yes        anyone
  *  advisor_admin    everything under their sales manager(s) + own team   no      NO         that same team
  *
  * Every route that touches a client record goes through canAccessClient / getClientScope so the rules
@@ -20,7 +20,7 @@ export type ClientRow = typeof clients.$inferSelect;
 export type ClientScope = { all: true } | { all: false; advisorIds: Set<number>; retainedBy?: number };
 
 const ALL_ROLES = new Set(["general_manager", "office_admin"]);
-const NO_FINANCIAL_ROLES = new Set(["office_admin", "advisor_admin"]);
+const NO_FINANCIAL_ROLES = new Set(["advisor_admin"]);
 
 export const canDeleteClients = (role: string | null | undefined) => role === "general_manager" || role === "sales_manager";
 export const canViewFinancial = (role: string | null | undefined) => !!role && !NO_FINANCIAL_ROLES.has(role);

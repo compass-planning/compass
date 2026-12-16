@@ -9,9 +9,11 @@ import { staff, hostUsers } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { logger } from "../logger";
+import { registerPasswordResetRoutes } from "./passwordReset";
 import { onLoginFailure, onLoginSuccess, isLocked, recordEvent, LOCKOUT_MINUTES } from "../security";
 
 export function registerAuthRoutes(app: Express): void {
+  registerPasswordResetRoutes(app);
   app.post("/api/auth/login", validate(loginSchema), async (req: any, res) => {
     try {
       const { email, password } = req.body;
