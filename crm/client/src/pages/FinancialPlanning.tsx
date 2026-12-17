@@ -117,8 +117,6 @@ function getNavStructure(isFr: boolean): NavEntry[] {
   return [
   { type: "item", key: "overview" },
   { type: "item", key: "profile" },
-  { type: "item", key: "documents" },
-  { type: "item", key: "dashboard" },
   { type: "group", label: isFr ? "Détails financiers" : "Financial Details", items: [
     { key: "networth" }, { key: "income" }, { key: "goals" }, { key: "debt" }, { key: "expenses" }, { key: "budget" }, { key: "investorprofile" },
     { key: "pension" }, { key: "retirement" }, { key: "resp" }, { key: "tax" }, { key: "meltdown" }, { key: "fi" },
@@ -132,6 +130,8 @@ function getNavStructure(isFr: boolean): NavEntry[] {
   { type: "group", label: isFr ? "Activité" : "Activity", items: [
     { key: "record_meeting" }, { key: "log_activity" }, { key: "past_meetings" },
   ] },
+  { type: "item", key: "documents" },
+  { type: "item", key: "letters" },
   ];
 }
 
@@ -142,7 +142,8 @@ const _nav_en = getNavStructure(false);
 const groupedKeys = new Set<TabKey>(
   _nav_en.flatMap(e => e.type === "item" ? [e.key] : e.items.map(i => i.key))
 );
-const ungroupedTabs = _tabs_en.filter(t => !groupedKeys.has(t.key));
+// Dashboard is no longer shown in the client sidebar.
+const ungroupedTabs = _tabs_en.filter(t => !groupedKeys.has(t.key) && t.key !== "dashboard");
 
 const moduleToTabMap: Record<string, TabKey> = {
   retirement: "retirement", insurance: "insurance", education: "resp",
