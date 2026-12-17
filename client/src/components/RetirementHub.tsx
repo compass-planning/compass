@@ -1,19 +1,20 @@
 import React from "react";
 import { useState } from "react";
 import { translations, type T } from "../i18n/translations";
-import { PiggyBank, Building2, TrendingUp, TrendingDown, Calendar, Sparkles } from "lucide-react";
+import { PiggyBank, Building2, TrendingUp, TrendingDown, Calendar, Sparkles, Target } from "lucide-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HubShell } from "./insightled";
 import { RetirementTab } from "./planning/RetirementProjectionForm";
 import { ScenarioComparisonPanel } from "./planning/ScenarioComparisonPanel";
 import { PensionTab } from "../pages/PensionTab";
 import { MeltdownTab } from "../pages/MeltdownTab";
+import { FinancialIndependenceTab } from "../pages/FinancialIndependenceTab";
 import { RetirementStrategist } from "./planning/RetirementStrategist";
 
 
 const queryClient = new QueryClient();
 
-type Subtab = "projection" | "pension" | "meltdown" | "strategist";
+type Subtab = "projection" | "pension" | "meltdown" | "strategist" | "fi";
 
 interface Props {
   clientId: number;
@@ -32,6 +33,7 @@ export function RetirementHub({ clientId, client, person, onPersonChange, t = tr
   const subtabs = [
     { key: "pension",    label: t.retirement.pension,      icon: Building2,    badgeTone: "purple" as const },
     ...(!isUs ? [{ key: "meltdown", label: t.retirement.rrspMeltdown, icon: TrendingDown, badge: "NEW", badgeTone: "cyan" as const }] : []),
+    { key: "fi", label: "FI Number", icon: Target, badge: "NEW", badgeTone: "cyan" as const },
     { key: "strategist", label: t.retirement.strategist,   icon: Sparkles,     badge: "AI",  badgeTone: "purple" as const },
     { key: "projection", label: t.retirement.projection,   icon: TrendingUp,   badgeTone: "cyan" as const },
   ];
@@ -87,6 +89,9 @@ export function RetirementHub({ clientId, client, person, onPersonChange, t = tr
           )}
           {subtab === "meltdown" && !isUs && (
             <MeltdownTab clientId={clientId} client={client} person={person} />
+          )}
+          {subtab === "fi" && (
+            <FinancialIndependenceTab clientId={clientId} client={client} />
           )}
           {subtab === "strategist" && (
             <RetirementStrategist clientId={clientId} client={client} person={person} />

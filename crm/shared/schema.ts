@@ -554,6 +554,8 @@ export const retirementProjections = pgTable("retirement_projections", {
   tfsaBalance: numeric("tfsa_balance", { precision: 14, scale: 2 }).default("0"),
   nonRegBalance: numeric("non_reg_balance", { precision: 14, scale: 2 }).default("0"),
   pensionIncome: numeric("pension_income", { precision: 14, scale: 2 }).default("0"),
+  pensionStartAge: integer("pension_start_age"),   // age the pension starts paying (defaults to the retirement age)
+  pensionIndexed: boolean("pension_indexed").default(false),
   spouseIncome: numeric("spouse_income", { precision: 14, scale: 2 }).default("0"),
   employmentIncome: numeric("employment_income", { precision: 14, scale: 2 }).default("0"),
   province: text("province").default("ontario"),

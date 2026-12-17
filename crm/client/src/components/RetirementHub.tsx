@@ -1,16 +1,17 @@
 import React, { useState } from "react";
 import { translations, type T } from "../i18n/translations";
-import { PiggyBank, Building2, TrendingUp, TrendingDown, Calendar, Sparkles } from "lucide-react";
+import { PiggyBank, Building2, TrendingUp, TrendingDown, Calendar, Sparkles, Target } from "lucide-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HubShell } from "./insightled";
 import { RetirementTab } from "./planning/RetirementProjectionForm";
 import { ScenarioComparisonPanel } from "./planning/ScenarioComparisonPanel";
 import { PensionTab } from "../pages/PensionTab";
 import { MeltdownTab } from "../pages/MeltdownTab";
+import { FinancialIndependenceTab } from "../pages/FinancialIndependenceTab";
 import { RetirementStrategist } from "./planning/RetirementStrategist";
 const queryClient = new QueryClient();
 
-type Subtab = "projection" | "pension" | "meltdown" | "strategist";
+type Subtab = "projection" | "pension" | "meltdown" | "strategist" | "fi";
 
 interface Props {
   clientId: number;
@@ -46,6 +47,7 @@ export function RetirementHub({
           },
         ]
       : []),
+    { key: "fi", label: "FI Number", icon: Target, badge: "NEW", badgeTone: "cyan" as const },
     {
       key: "strategist",
       label: t.retirement.strategist,
@@ -82,6 +84,7 @@ export function RetirementHub({
             badge: "NEW",
             badgeTone: "cyan",
           },
+          { key: "fi", label: "FI Number", icon: Target, badge: "NEW", badgeTone: "cyan" as const },
           {
             key: "strategist",
             label: t.retirement.strategist,
@@ -142,6 +145,9 @@ export function RetirementHub({
           )}
           {subtab === "meltdown" &&  !isUs && (
             <MeltdownTab clientId={clientId} client={client} person={person} />
+          )}
+          {subtab === "fi" && (
+            <FinancialIndependenceTab clientId={clientId} client={client} />
           )}
           {subtab === "strategist" && (
             <RetirementStrategist clientId={clientId} client={client} person={person} />

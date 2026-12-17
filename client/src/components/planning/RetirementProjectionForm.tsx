@@ -3,6 +3,7 @@ import { translations, type T } from "../../i18n/translations";
 import { useState, useEffect, useMemo } from "react";
 import React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { pensionFor } from "../../lib/pensionIncome";
 
 // ── Auth helper ───────────────────────────────────────────────────────────────
 
@@ -45,6 +46,8 @@ interface RetirementProjection {
   inflationRate?: string;
   desiredRetirementIncome?: string;
   pensionIncome?: string;
+  pensionStartAge?: number;
+  pensionIndexed?: boolean;
   cppStartAge?: number;
   oasStartAge?: number;
   cppMonthly?: string;
@@ -83,6 +86,8 @@ const DEFAULTS = {
   inflationRate: "2.0",
   desiredRetirementIncome: "",
   pensionIncome: "0",
+  pensionStartAge: undefined as number | undefined,
+  pensionIndexed: false,
   cppMonthly: "1364",
   cppStartAge: 65,
   oasMonthly: "713",
@@ -323,6 +328,8 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
           inflationRate:            projection.inflationRate      ?? "2.0",
           desiredRetirementIncome:  projection.desiredRetirementIncome ?? "",
           pensionIncome:            projection.pensionIncome      ?? "0",
+          pensionStartAge:          (projection as any).pensionStartAge ?? undefined,
+          pensionIndexed:           !!(projection as any).pensionIndexed,
           cppMonthly:               projection.cppMonthly        ?? "900",
           cppStartAge:              projection.cppStartAge        ?? 65,
           oasMonthly:               projection.oasMonthly        ?? "700",
@@ -364,6 +371,11 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
   const [meltIds, setMeltIds] = useState<number[]>(() => {
     const m = (projection as any)?.meltdownScenarioIds;
     return Array.isArray(m) ? m.map(Number) : [];
+  });
+  const { data: pensionPlans = [] } = useQuery<any[]>({
+    queryKey: [`/api/clients/${clientId}/pensions`],
+    queryFn: () => apiFetch(`/api/clients/${clientId}/pensions`),
+    enabled: !!clientId && clientId > 0,
   });
   const RRSP_CATS = ["RRSP", "LIRA", "RRIF", "LIF", "401(k)", "403(b)", "Traditional IRA", "SEP / SIMPLE IRA"];
   const TFSA_CATS = ["TFSA", "Roth IRA", "Roth 401(k)"];
@@ -460,6 +472,8 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
         inflationRate:           f.inflationRate,
         desiredRetirementIncome: f.desiredRetirementIncome  || "0",
         pensionIncome:           f.pensionIncome,
+        pensionStartAge:         f.pensionStartAge ?? null,
+        pensionIndexed:          !!f.pensionIndexed,
         cppMonthly:              f.cppMonthly,
         cppStartAge:             +f.cppStartAge,
         oasMonthly:              f.oasMonthly,
@@ -647,6 +661,24 @@ export function RetirementProjectionForm({ clientId, clientName, projection, onS
           <EditableField label={t.retirement.desiredIncome}   value={f.desiredRetirementIncome}  onSave={v => setF(p => ({ ...p, desiredRetirementIncome: v }))}     type="number" format={v => `$${Number(v).toLocaleString("en-CA")}/yr`} />
           <EditableField label={t.retirement.pensionDb}     value={f.pensionIncome}            onSave={v => setF(p => ({ ...p, pensionIncome: v }))}               type="number" format={v => `$${Number(v).toLocaleString("en-CA")}/yr`} />
         </div>
+        {(() => {
+          const pf = pensionFor(pensionPlans, personSel, clientRec);
+          const cur = Number(f.pensionIncome || 0);
+          if (pf.income <= 0 || (Math.round(pf.income) === Math.round(cur) && (pf.startAge ?? undefined) === f.pensionStartAge)) return null;
+          return (
+            <div className="mt-3 flex items-center gap-3 flex-wrap text-xs bg-blue-50 border border-blue-200 rounded-lg px-3 py-2" data-testid="pension-pull">
+              <span className="text-blue-900">
+                Pensions tab: <strong>${Math.round(pf.income).toLocaleString("en-CA")}/yr</strong>
+                {pf.startAge ? <> starting at age {pf.startAge}</> : null}{pf.indexed ? " · indexed" : ""}
+                {" "}({pf.plans} plan{pf.plans === 1 ? "" : "s"}) — this projection has ${Math.round(cur).toLocaleString("en-CA")}/yr.
+              </span>
+              <button type="button" className="font-semibold text-blue-700 hover:text-blue-900 underline"
+                onClick={() => setF(p => ({ ...p, pensionIncome: String(Math.round(pf.income)), pensionStartAge: pf.startAge ?? undefined, pensionIndexed: pf.indexed }))}>
+                Use pension data
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       {/* ── Portfolio (collapsible) ── */}
@@ -1002,14 +1034,9 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
     const rrsp = sumCats(RRSP_CATS), tfsa = sumCats(TFSA_CATS), nonReg = sumCats(NONREG_CATS);
     const rrspC = contribCats(RRSP_CATS), tfsaC = contribCats(TFSA_CATS);
     // Pension income from this person's own plans
-    const pensionIncome = pensions
-      .filter((p: any) => String(p.subscriberOwner ?? "primary").toLowerCase() === person)
-      .reduce((sum: number, p: any) => {
-        if (p.pensionType === "dbpp" && p.accrualRate && p.projectedYearsAtRetirement && p.bestAverageEarnings)
-          return sum + Number(p.accrualRate) * Number(p.projectedYearsAtRetirement) * Number(p.bestAverageEarnings);
-        if (p.pensionType === "dcpp" && p.currentBalance) return sum + Number(p.currentBalance) * 0.04;
-        return sum;
-      }, 0);
+    
+    const pf = pensionFor(pensions, person, clientData);
+    const pensionIncome = pf.income;
     const dobRaw = isP ? clientData.dateOfBirth : clientData.spouseDateOfBirth;
     const dob = dobRaw ? new Date(dobRaw) : null;
     return {
@@ -1025,6 +1052,8 @@ export function RetirementTab({ clientId, clientName, person: personProp, t = tr
       annualContribution: rrspC > 0 ? String(Math.round(rrspC)) : undefined,
       annualTfsaContribution: tfsaC > 0 ? String(Math.round(tfsaC)) : undefined,
       pensionIncome: pensionIncome > 0 ? String(Math.round(pensionIncome)) : undefined,
+      pensionStartAge: pf.startAge ?? undefined,
+      pensionIndexed: pf.indexed,
     };
   };
 

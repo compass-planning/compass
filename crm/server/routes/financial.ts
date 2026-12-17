@@ -1864,7 +1864,7 @@ r.post("/clients/:id/retirement/:projId/project", async (req: any, res: Response
       annualTfsaContrib: Number(p.annualTfsaContribution || 0),
       desiredRetirementIncome: Number(p.desiredRetirementIncome || 0),
       pensionAnnual: Number(p.pensionIncome || 0),
-      pensionStartAge: Number(p.pensionStartAge || 65),
+      pensionStartAge: Number(p.pensionStartAge || p.retirementAge || 65),
       pensionIndexed: Boolean(p.pensionIndexed),
       bridgeBenefitAnnual: Number(p.bridgeBenefit || 0),
       bridgeBenefitEndAge: Number(p.bridgeEndAge || 65),

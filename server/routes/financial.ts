@@ -1995,7 +1995,7 @@ r.post("/clients/:id/retirement/:projId/project", isAuthenticated, async (req: A
       annualTfsaContrib:       Number((proj as any).annualTfsaContribution || 0),
       desiredRetirementIncome: Number((proj as any).desiredRetirementIncome || 0),
       pensionAnnual:           Number((proj as any).pensionIncome  || 0),
-      pensionStartAge:         Number((proj as any).pensionStartAge || 65),
+      pensionStartAge:         Number((proj as any).pensionStartAge || (proj as any).retirementAge || 65),
       pensionIndexed:          Boolean((proj as any).pensionIndexed),
       bridgeBenefitAnnual:     Number((proj as any).bridgeBenefit  || 0),
       bridgeBenefitEndAge:     Number((proj as any).bridgeEndAge   || 65),

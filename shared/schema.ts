@@ -206,6 +206,8 @@ export const retirementProjections = pgTable("retirement_projections", {
   inflationRate:           decimal("inflation_rate", { precision: 5, scale: 2 }),
   desiredRetirementIncome: decimal("desired_retirement_income", { precision: 15, scale: 2 }),
   pensionIncome:           decimal("pension_income", { precision: 15, scale: 2 }),
+  pensionStartAge:         integer("pension_start_age"),          // age the pension starts paying (defaults to the retirement age)
+  pensionIndexed:          boolean("pension_indexed").default(false),
   cppStartAge:             integer("cpp_start_age"),
   oasStartAge:             integer("oas_start_age"),
   cppMonthly:              decimal("cpp_monthly", { precision: 10, scale: 2 }),

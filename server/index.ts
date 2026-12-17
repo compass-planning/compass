@@ -62,6 +62,8 @@ async function runMigrations() {
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS rrif_balance numeric(15,2)`,
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS us_pretax_balance numeric(15,2)`,
     `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS meltdown_scenario_ids jsonb`,
+    `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS pension_start_age integer`,
+    `ALTER TABLE retirement_projections ADD COLUMN IF NOT EXISTS pension_indexed boolean DEFAULT false`,
     `CREATE TABLE IF NOT EXISTS meltdown_scenarios (
   id serial PRIMARY KEY,
   client_id integer NOT NULL REFERENCES clients(id) ON DELETE CASCADE,

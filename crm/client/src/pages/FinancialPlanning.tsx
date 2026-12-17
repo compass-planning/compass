@@ -15,6 +15,7 @@ import { ReportsTab }  from "@/pages/ReportsTab";
 import { LettersTab }  from "@/pages/LettersTab";
 import { PoliciesTab } from "@/pages/PoliciesTab";
 import { MeltdownTab } from "@/pages/MeltdownTab";
+import { FinancialIndependenceTab } from "@/pages/FinancialIndependenceTab";
 import { HouseholdQueue } from "@/components/HouseholdQueue";
 import { InsightLedDashboard } from "@/components/InsightLedDashboard";
 import { ClientProfileSection } from "@/components/ClientProfileSection";
@@ -69,7 +70,7 @@ import {
 
 type TabKey = "profile" | "overview"  | "plan" | "dashboard" | "networth"
 | "goals" | "pension" | "retirement" | "insurance" | "resp"
-| "expenses" | "budget" | "investorprofile" | "debt" | "tax" | "estate" | "meltdown"
+| "expenses" | "budget" | "investorprofile" | "debt" | "tax" | "estate" | "meltdown" | "fi"
 | "record_meeting" | "log_activity" | "past_meetings"
 | "letters" | "policies" | "reports" | "ai" | "income" | "documents";
 
@@ -95,6 +96,7 @@ function getTabs(isFr: boolean): { key: TabKey; label: string; icon: typeof Targ
   { key: "budget",      label: "Budget",                               icon: ClipboardList },
   { key: "investorprofile", label: isFr ? "Profil d'investisseur" : "Investor Profile", icon: Gauge },
   { key: "meltdown",    label: isFr ? "Décaissement" : "Meltdown",         icon: TrendingDown },
+  { key: "fi",          label: isFr ? "Indépendance financière" : "FI Number", icon: Target },
   { key: "record_meeting", label: isFr ? "Enregistrer réunion" : "Record Meeting",   icon: Mic },
   { key: "log_activity",   label: isFr ? "Journal d'activité" : "Log Activity",     icon: Activity },
   { key: "past_meetings",  label: isFr ? "Réunions passées" : "Past Meetings",    icon: CalendarClock },
@@ -119,7 +121,7 @@ function getNavStructure(isFr: boolean): NavEntry[] {
   { type: "item", key: "dashboard" },
   { type: "group", label: isFr ? "Détails financiers" : "Financial Details", items: [
     { key: "networth" }, { key: "income" }, { key: "goals" }, { key: "debt" }, { key: "expenses" }, { key: "budget" }, { key: "investorprofile" },
-    { key: "pension" }, { key: "retirement" }, { key: "resp" }, { key: "tax" }, { key: "meltdown" },
+    { key: "pension" }, { key: "retirement" }, { key: "resp" }, { key: "tax" }, { key: "meltdown" }, { key: "fi" },
   ] },
   { type: "group", label: isFr ? "Détails assurance" : "Insurance Details", items: [
     { key: "policies" }, { key: "insurance", label: isFr ? "Analyse des besoins" : "Financial Needs Analysis" },
@@ -3752,6 +3754,9 @@ const { data: plans = [] } = useClientPlans(selectedClientId ?? 0);
             {activeTab === "investorprofile" && selectedClientId && <InvestorProfileTab clientId={selectedClientId} basePath="/api/crm/clients" isFr={isFr} />}
             {activeTab === "meltdown"  && selectedClientId && selectedClient && (
               <MeltdownTab clientId={selectedClientId} client={selectedClient} person="combined" />
+            )}
+            {activeTab === "fi" && selectedClientId && selectedClient && (
+              <FinancialIndependenceTab clientId={selectedClientId} client={selectedClient} />
             )}
             {activeTab === "documents" && selectedClientId && <ClientDocumentsTab clientId={selectedClientId} isFr={isFr} />}
             {activeTab === "letters"   && <LettersTab       clientId={selectedClientId} client={selectedClient} />}
